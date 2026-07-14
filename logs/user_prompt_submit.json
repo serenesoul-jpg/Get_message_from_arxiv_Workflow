@@ -1,0 +1,55 @@
+[
+  {
+    "session_id": "ac452424-c7f2-4fa1-bbf0-2e1ef0a076aa",
+    "transcript_path": "C:\\Users\\liuch\\.claude\\projects\\d--Users-liuch-Desktop-code-Get-message-from-arxiv-Workflow\\ac452424-c7f2-4fa1-bbf0-2e1ef0a076aa.jsonl",
+    "cwd": "d:\\Users\\liuch\\Desktop\\code\\Get_message_from_arxiv_Workflow",
+    "prompt_id": "690f89f1-eb9a-46ac-af22-e07fb84d9d52",
+    "permission_mode": "default",
+    "hook_event_name": "UserPromptSubmit",
+    "prompt": "hello"
+  },
+  {
+    "session_id": "90e97bd2-98c8-42c7-a4c9-d823b493934b",
+    "transcript_path": "C:\\Users\\liuch\\.claude\\projects\\D--Users-liuch-Desktop-code-Get-message-from-arxiv-Workflow\\90e97bd2-98c8-42c7-a4c9-d823b493934b.jsonl",
+    "cwd": "D:\\Users\\liuch\\Desktop\\code\\Get_message_from_arxiv_Workflow",
+    "permission_mode": "default",
+    "hook_event_name": "UserPromptSubmit",
+    "prompt": "hello"
+  },
+  {
+    "session_id": "8d0bc454-3bec-43a0-af47-cf9ed6936625",
+    "transcript_path": "C:\\Users\\liuch\\.claude\\projects\\D--Users-liuch-Desktop-code-Get-message-from-arxiv-Workflow\\8d0bc454-3bec-43a0-af47-cf9ed6936625.jsonl",
+    "cwd": "D:\\Users\\liuch\\Desktop\\code\\Get_message_from_arxiv_Workflow",
+    "prompt_id": "b724cd43-3348-4028-994e-69aea7355687",
+    "permission_mode": "default",
+    "hook_event_name": "UserPromptSubmit",
+    "prompt": "hello"
+  },
+  {
+    "session_id": "8463312f-7191-4d4b-9569-aafcd7571d0d",
+    "transcript_path": "C:\\Users\\liuch\\.claude\\projects\\D--Users-liuch-Desktop-code-Get-message-from-arxiv-Workflow\\8463312f-7191-4d4b-9569-aafcd7571d0d.jsonl",
+    "cwd": "D:\\Users\\liuch\\Desktop\\code\\Get_message_from_arxiv_Workflow",
+    "prompt_id": "c940c828-f8e5-4dc2-9e4a-6193e3c43c83",
+    "permission_mode": "default",
+    "hook_event_name": "UserPromptSubmit",
+    "prompt": "hello"
+  },
+  {
+    "session_id": "8463312f-7191-4d4b-9569-aafcd7571d0d",
+    "transcript_path": "C:\\Users\\liuch\\.claude\\projects\\D--Users-liuch-Desktop-code-Get-message-from-arxiv-Workflow\\8463312f-7191-4d4b-9569-aafcd7571d0d.jsonl",
+    "cwd": "D:\\Users\\liuch\\Desktop\\code\\Get_message_from_arxiv_Workflow",
+    "prompt_id": "0c819e09-d5f6-4478-9129-4a47b36d3567",
+    "permission_mode": "default",
+    "hook_event_name": "UserPromptSubmit",
+    "prompt": "\u8bf7\u95ee\u73b0\u5728\u7684Claude code\u662f\u5426\u662f\u6700\u65b0\u7248\u672c"
+  },
+  {
+    "session_id": "8463312f-7191-4d4b-9569-aafcd7571d0d",
+    "transcript_path": "C:\\Users\\liuch\\.claude\\projects\\D--Users-liuch-Desktop-code-Get-message-from-arxiv-Workflow\\8463312f-7191-4d4b-9569-aafcd7571d0d.jsonl",
+    "cwd": "D:\\Users\\liuch\\Desktop\\code\\Get_message_from_arxiv_Workflow",
+    "prompt_id": "c3a5c795-ded9-443a-828a-eab7ba8832a1",
+    "permission_mode": "default",
+    "hook_event_name": "UserPromptSubmit",
+    "prompt": "\u597d\u7684\uff0c\u8bf7\u95ee\u6211\u7684\u7535\u8111\u4e0a\u662f\u5426\u6709opencode\uff1f"
+  }
+]

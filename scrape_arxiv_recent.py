@@ -1,0 +1,647 @@
+#!/usr/bin/env python3
+"""Scrape recent arXiv cs.AI papers and flag likely Chinese romanized names.
+
+The author flag is a name-form heuristic, not an ethnicity or nationality
+classifier. Treat flagged names as candidates for manual review.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import html
+import json
+import re
+import ssl
+import sys
+import time
+from dataclasses import asdict, dataclass
+from datetime import datetime
+from pathlib import Path
+from typing import Iterable
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
+
+
+DEFAULT_URL = "https://arxiv.org/list/cs.AI/recent?skip=0&show=2000"
+USER_AGENT = (
+    "Mozilla/5.0 (compatible; arxiv-cs-ai-recent-scraper/1.0; "
+    "+https://arxiv.org/help/robots)"
+)
+ARXIV_HEADING_DATE_FORMAT = "%a, %d %b %Y"
+
+
+COMMON_CHINESE_SURNAMES = {
+    "ai",
+    "bai",
+    "bao",
+    "cai",
+    "cao",
+    "chang",
+    "chen",
+    "cheng",
+    "chi",
+    "chu",
+    "cui",
+    "dai",
+    "deng",
+    "ding",
+    "dong",
+    "du",
+    "duan",
+    "fan",
+    "fang",
+    "fei",
+    "feng",
+    "fu",
+    "geng",
+    "gao",
+    "gong",
+    "gu",
+    "guan",
+    "guo",
+    "han",
+    "hao",
+    "he",
+    "hong",
+    "hou",
+    "hu",
+    "hua",
+    "huang",
+    "jiang",
+    "jia",
+    "jin",
+    "kang",
+    "kong",
+    "lai",
+    "lei",
+    "li",
+    "lian",
+    "liang",
+    "liao",
+    "ling",
+    "lin",
+    "liu",
+    "long",
+    "lu",
+    "luo",
+    "ma",
+    "mao",
+    "meng",
+    "mo",
+    "ning",
+    "nie",
+    "ou",
+    "ouyang",
+    "pan",
+    "peng",
+    "qian",
+    "qin",
+    "qiu",
+    "ren",
+    "sang",
+    "shang",
+    "shao",
+    "shen",
+    "shi",
+    "song",
+    "su",
+    "sun",
+    "tan",
+    "tang",
+    "tao",
+    "tian",
+    "tong",
+    "wan",
+    "wang",
+    "wei",
+    "wen",
+    "wu",
+    "xia",
+    "xiang",
+    "xiao",
+    "xie",
+    "xin",
+    "xing",
+    "xu",
+    "xue",
+    "yan",
+    "yang",
+    "yao",
+    "ye",
+    "yi",
+    "yin",
+    "ying",
+    "yu",
+    "yuan",
+    "yue",
+    "zeng",
+    "zhan",
+    "zhang",
+    "zhao",
+    "zheng",
+    "zhi",
+    "zhong",
+    "zhou",
+    "zhu",
+    "zhuang",
+    "zou",
+}
+
+
+PINYINISH_TOKENS = {
+    "an",
+    "ang",
+    "bao",
+    "bei",
+    "bo",
+    "bin",
+    "bing",
+    "can",
+    "chang",
+    "chao",
+    "chen",
+    "cheng",
+    "chi",
+    "chun",
+    "cong",
+    "da",
+    "dan",
+    "dao",
+    "de",
+    "di",
+    "dong",
+    "duo",
+    "en",
+    "fan",
+    "fei",
+    "feng",
+    "gang",
+    "geng",
+    "guang",
+    "gui",
+    "guo",
+    "hai",
+    "han",
+    "hao",
+    "heng",
+    "hong",
+    "hua",
+    "huan",
+    "hui",
+    "jian",
+    "jiang",
+    "jia",
+    "jie",
+    "jing",
+    "jin",
+    "jun",
+    "kai",
+    "kang",
+    "ke",
+    "lan",
+    "lei",
+    "li",
+    "liang",
+    "lin",
+    "ling",
+    "long",
+    "lu",
+    "ming",
+    "nan",
+    "ning",
+    "peng",
+    "qi",
+    "qian",
+    "qiang",
+    "qing",
+    "ran",
+    "rong",
+    "rui",
+    "shan",
+    "sheng",
+    "shi",
+    "shu",
+    "shuang",
+    "shuai",
+    "si",
+    "song",
+    "tao",
+    "tian",
+    "ting",
+    "wei",
+    "wen",
+    "xiang",
+    "xiao",
+    "xin",
+    "xing",
+    "xuan",
+    "xue",
+    "yan",
+    "yang",
+    "yao",
+    "ye",
+    "yi",
+    "ying",
+    "yong",
+    "you",
+    "yu",
+    "yuan",
+    "yue",
+    "yun",
+    "ze",
+    "zhang",
+    "zhen",
+    "zheng",
+    "zhi",
+    "zhong",
+    "zhou",
+    "zhu",
+    "zi",
+}
+
+
+@dataclass
+class AuthorFlag:
+    name: str
+    likely_chinese_name: bool
+    confidence: float
+    reason: str
+
+
+@dataclass
+class Paper:
+    arxiv_id: str
+    title: str
+    authors: list[str]
+    author_flags: list[AuthorFlag]
+    subjects: str
+    comments: str
+    section: str
+    abstract_url: str
+    pdf_url: str
+
+    @property
+    def likely_chinese_authors(self) -> list[str]:
+        return [flag.name for flag in self.author_flags if flag.likely_chinese_name]
+
+
+def build_ssl_context(verify_tls: bool) -> ssl.SSLContext:
+    if not verify_tls:
+        return ssl._create_unverified_context()
+
+    try:
+        import certifi
+
+        return ssl.create_default_context(cafile=certifi.where())
+    except ImportError:
+        return ssl.create_default_context()
+
+
+def fetch_html(url: str, timeout: int, retries: int, sleep_seconds: float, verify_tls: bool) -> str:
+    request = Request(url, headers={"User-Agent": USER_AGENT})
+    context = build_ssl_context(verify_tls)
+    last_error: Exception | None = None
+
+    for attempt in range(1, retries + 1):
+        try:
+            with urlopen(request, timeout=timeout, context=context) as response:
+                charset = response.headers.get_content_charset() or "utf-8"
+                return response.read().decode(charset, errors="replace")
+        except (HTTPError, URLError, TimeoutError) as exc:
+            last_error = exc
+            if attempt < retries:
+                time.sleep(sleep_seconds)
+
+    raise RuntimeError(f"Failed to fetch {url}: {last_error}") from last_error
+
+
+def clean_text(value: str) -> str:
+    value = re.sub(r"<[^>]+>", " ", value)
+    value = html.unescape(value)
+    return re.sub(r"\s+", " ", value).strip()
+
+
+def extract_div(fragment: str, class_name: str) -> str:
+    pattern = re.compile(
+        rf"<div\b[^>]*class=(['\"])[^'\"]*\b{re.escape(class_name)}\b[^'\"]*\1[^>]*>"
+        rf"(?P<body>.*?)</div>",
+        re.IGNORECASE | re.DOTALL,
+    )
+    match = pattern.search(fragment)
+    return match.group("body") if match else ""
+
+
+def strip_descriptor(value: str) -> str:
+    return re.sub(r"^\s*(Title|Authors|Comments|Subjects):\s*", "", value).strip()
+
+
+def extract_authors(author_fragment: str) -> list[str]:
+    authors = [
+        clean_text(match.group(1))
+        for match in re.finditer(r"<a\b[^>]*>(.*?)</a>", author_fragment, re.I | re.S)
+    ]
+    if authors:
+        return authors
+
+    text = strip_descriptor(clean_text(author_fragment))
+    return [part.strip() for part in text.split(",") if part.strip()]
+
+
+def absolute_arxiv_url(path: str) -> str:
+    if path.startswith("http://") or path.startswith("https://"):
+        return path
+    return "https://arxiv.org" + path
+
+
+def parse_papers(page_html: str) -> list[Paper]:
+    token_re = re.compile(
+        r"(?P<section><h3\b[^>]*>.*?</h3>)|"
+        r"(?P<entry><dt\b[^>]*>(?P<dt>.*?)</dt>\s*<dd\b[^>]*>(?P<dd>.*?)</dd>)",
+        re.IGNORECASE | re.DOTALL,
+    )
+    abs_re = re.compile(r"href\s*=\s*(['\"])(?P<href>/abs/[^'\"]+)\1", re.I)
+    pdf_re = re.compile(r"href\s*=\s*(['\"])(?P<href>/pdf/[^'\"]+)\1", re.I)
+    papers: list[Paper] = []
+    current_section = ""
+
+    for match in token_re.finditer(page_html):
+        if match.group("section"):
+            current_section = clean_text(match.group("section"))
+            continue
+
+        dt = match.group("dt") or ""
+        dd = match.group("dd") or ""
+        abs_match = abs_re.search(dt)
+        if not abs_match:
+            continue
+
+        abs_href = abs_match.group("href")
+        arxiv_id = abs_href.removeprefix("/abs/")
+        pdf_match = pdf_re.search(dt)
+
+        title = strip_descriptor(clean_text(extract_div(dd, "list-title")))
+        author_fragment = extract_div(dd, "list-authors")
+        authors = extract_authors(author_fragment)
+        comments = strip_descriptor(clean_text(extract_div(dd, "list-comments")))
+        subjects = strip_descriptor(clean_text(extract_div(dd, "list-subjects")))
+        flags = [flag_likely_chinese_name(author) for author in authors]
+
+        papers.append(
+            Paper(
+                arxiv_id=arxiv_id,
+                title=title,
+                authors=authors,
+                author_flags=flags,
+                subjects=subjects,
+                comments=comments,
+                section=current_section,
+                abstract_url=absolute_arxiv_url(abs_href),
+                pdf_url=absolute_arxiv_url(pdf_match.group("href")) if pdf_match else "",
+            )
+        )
+
+    return papers
+
+
+def extract_listing_date(page_html: str) -> str:
+    """Return the arXiv listing date as YYYY-MM-DD, falling back to local date."""
+    h3_match = re.search(r"<h3\b[^>]*>(?P<body>.*?)</h3>", page_html, re.I | re.S)
+    if h3_match:
+        heading = clean_text(h3_match.group("body"))
+        date_match = re.search(r"[A-Z][a-z]{2}, \d{1,2} [A-Z][a-z]{2} \d{4}", heading)
+        if date_match:
+            try:
+                return datetime.strptime(date_match.group(0), ARXIV_HEADING_DATE_FORMAT).strftime(
+                    "%Y-%m-%d"
+                )
+            except ValueError:
+                pass
+
+    return datetime.now().strftime("%Y-%m-%d")
+
+
+def normalize_name_tokens(name: str) -> list[str]:
+    asciiish = (
+        name.replace(".", " ")
+        .replace(",", " ")
+        .replace("'", "")
+        .replace("`", "")
+        .replace("-", " ")
+    )
+    tokens = re.findall(r"[A-Za-z]+", asciiish)
+    return [token.lower() for token in tokens if len(token) > 1]
+
+
+def flag_likely_chinese_name(name: str) -> AuthorFlag:
+    tokens = normalize_name_tokens(name)
+    if not tokens:
+        return AuthorFlag(name, False, 0.0, "No Latin name tokens to evaluate.")
+
+    first = tokens[0]
+    last = tokens[-1]
+    given_tokens_if_last_surname = tokens[:-1]
+    given_tokens_if_first_surname = tokens[1:]
+    surname_hits = [token for token in {first, last} if token in COMMON_CHINESE_SURNAMES]
+    pinyin_hits = [token for token in tokens if token in PINYINISH_TOKENS]
+    last_name_given_hits = [
+        token for token in given_tokens_if_last_surname if token in PINYINISH_TOKENS
+    ]
+    first_name_given_hits = [
+        token for token in given_tokens_if_first_surname if token in PINYINISH_TOKENS
+    ]
+
+    if last in COMMON_CHINESE_SURNAMES and len(tokens) >= 2 and last_name_given_hits:
+        return AuthorFlag(
+            name,
+            True,
+            0.82,
+            (
+                f"Last token '{last}' is a common Chinese family name; "
+                f"given-name token(s) look pinyin-like: {', '.join(last_name_given_hits)}."
+            ),
+        )
+
+    if first in COMMON_CHINESE_SURNAMES and len(tokens) >= 2 and first_name_given_hits:
+        return AuthorFlag(
+            name,
+            True,
+            0.76,
+            (
+                f"First token '{first}' is a common Chinese family name; "
+                f"given-name token(s) look pinyin-like: {', '.join(first_name_given_hits)}."
+            ),
+        )
+
+    if surname_hits and len(tokens) == 2:
+        return AuthorFlag(
+            name,
+            False,
+            0.52,
+            f"Contains common Chinese family-name token(s): {', '.join(sorted(surname_hits))}; insufficient support.",
+        )
+
+    if len(pinyin_hits) >= 2:
+        return AuthorFlag(
+            name,
+            False,
+            0.48,
+            f"Multiple pinyin-like tokens found: {', '.join(sorted(set(pinyin_hits)))}; no clear family-name signal.",
+        )
+
+    return AuthorFlag(name, False, 0.0, "No strong Chinese romanized-name signal.")
+
+
+def papers_to_jsonable(papers: Iterable[Paper]) -> list[dict]:
+    rows = []
+    for paper in papers:
+        row = asdict(paper)
+        row["likely_chinese_authors"] = paper.likely_chinese_authors
+        rows.append(row)
+    return rows
+
+
+def write_papers_csv(path: Path, papers: list[Paper]) -> None:
+    with path.open("w", newline="", encoding="utf-8-sig") as handle:
+        writer = csv.DictWriter(
+            handle,
+            fieldnames=[
+                "arxiv_id",
+                "title",
+                "authors",
+                "likely_chinese_name_authors",
+                "subjects",
+                "comments",
+                "section",
+                "abstract_url",
+                "pdf_url",
+            ],
+        )
+        writer.writeheader()
+        for paper in papers:
+            writer.writerow(
+                {
+                    "arxiv_id": paper.arxiv_id,
+                    "title": paper.title,
+                    "authors": "; ".join(paper.authors),
+                    "likely_chinese_name_authors": "; ".join(paper.likely_chinese_authors),
+                    "subjects": paper.subjects,
+                    "comments": paper.comments,
+                    "section": paper.section,
+                    "abstract_url": paper.abstract_url,
+                    "pdf_url": paper.pdf_url,
+                }
+            )
+
+
+def write_authors_csv(path: Path, papers: list[Paper]) -> None:
+    with path.open("w", newline="", encoding="utf-8-sig") as handle:
+        writer = csv.DictWriter(
+            handle,
+            fieldnames=[
+                "arxiv_id",
+                "paper_title",
+                "author_name",
+                "likely_chinese_name",
+                "confidence",
+                "reason",
+                "abstract_url",
+            ],
+        )
+        writer.writeheader()
+        for paper in papers:
+            for flag in paper.author_flags:
+                writer.writerow(
+                    {
+                        "arxiv_id": paper.arxiv_id,
+                        "paper_title": paper.title,
+                        "author_name": flag.name,
+                        "likely_chinese_name": flag.likely_chinese_name,
+                        "confidence": f"{flag.confidence:.2f}",
+                        "reason": flag.reason,
+                        "abstract_url": paper.abstract_url,
+                    }
+                )
+
+
+def write_outputs(output_dir: Path, papers: list[Paper], output_date: str) -> tuple[Path, Path, Path]:
+    dated_output_dir = output_dir / output_date
+    dated_output_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    papers_csv = dated_output_dir / f"arxiv_cs_ai_recent_papers_{stamp}.csv"
+    authors_csv = dated_output_dir / f"arxiv_cs_ai_recent_authors_{stamp}.csv"
+    json_path = dated_output_dir / f"arxiv_cs_ai_recent_{stamp}.json"
+
+    write_papers_csv(papers_csv, papers)
+    write_authors_csv(authors_csv, papers)
+    json_path.write_text(
+        json.dumps(papers_to_jsonable(papers), ensure_ascii=False, indent=2),
+        encoding="utf-8",
+    )
+    return papers_csv, authors_csv, json_path
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description=(
+            "Scrape https://arxiv.org/list/cs.AI/recent and flag likely Chinese "
+            "romanized author names for manual review."
+        )
+    )
+    parser.add_argument(
+        "--url",
+        default=DEFAULT_URL,
+        help=(
+            "Source URL. Default fetches the full recent listing with skip=0&show=2000: "
+            f"{DEFAULT_URL}"
+        ),
+    )
+    parser.add_argument("--output-dir", default="outputs", help="Directory for CSV/JSON files.")
+    parser.add_argument(
+        "--date",
+        help=(
+            "Archive date folder in YYYY-MM-DD format. "
+            "Default: parse the arXiv listing date, then fall back to local date."
+        ),
+    )
+    parser.add_argument("--html-file", help="Parse a saved arXiv HTML file instead of fetching.")
+    parser.add_argument("--timeout", type=int, default=30, help="Network timeout in seconds.")
+    parser.add_argument("--retries", type=int, default=3, help="Fetch retry count.")
+    parser.add_argument("--sleep", type=float, default=2.0, help="Seconds between failed retries.")
+    parser.add_argument(
+        "--insecure",
+        action="store_true",
+        help="Disable TLS certificate verification. Use only if local CA setup is broken.",
+    )
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_arg_parser().parse_args(argv)
+
+    if args.html_file:
+        page_html = Path(args.html_file).read_text(encoding="utf-8")
+    else:
+        if args.insecure:
+            print("Warning: TLS certificate verification is disabled.", file=sys.stderr)
+        page_html = fetch_html(args.url, args.timeout, args.retries, args.sleep, not args.insecure)
+
+    papers = parse_papers(page_html)
+    if not papers:
+        print("No papers found. The arXiv page structure may have changed.", file=sys.stderr)
+        return 2
+
+    output_date = args.date or extract_listing_date(page_html)
+    papers_csv, authors_csv, json_path = write_outputs(Path(args.output_dir), papers, output_date)
+    flagged_count = sum(len(paper.likely_chinese_authors) for paper in papers)
+    print(f"Parsed papers: {len(papers)}")
+    print(f"Flagged likely Chinese romanized author names: {flagged_count}")
+    print(f"Archive date: {output_date}")
+    print(f"Papers CSV: {papers_csv}")
+    print(f"Authors CSV: {authors_csv}")
+    print(f"JSON: {json_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
