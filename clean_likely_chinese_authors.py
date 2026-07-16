@@ -82,10 +82,10 @@ def load_flagged_rows(input_csv: Path) -> list[dict[str, str]]:
 
             rows.append(
                 {
-                    "author_name": row["author_name"].strip(),
-                    "paper_link": row["abstract_url"].strip(),
-                    "arxiv_id": row["arxiv_id"].strip(),
                     "paper_title": row["paper_title"].strip(),
+                    "paper_link": row["abstract_url"].strip(),
+                    "abstract": row.get("abstract", "").strip(),
+                    "author_name": row["author_name"].strip(),
                     "confidence": row["confidence"].strip(),
                     "reason": row["reason"].strip(),
                 }
@@ -104,10 +104,10 @@ def write_cleaned_csv(output_dir: Path, archive_date: str, rows: list[dict[str, 
         writer = csv.DictWriter(
             handle,
             fieldnames=[
-                "author_name",
-                "paper_link",
-                "arxiv_id",
                 "paper_title",
+                "paper_link",
+                "abstract",
+                "author_name",
                 "confidence",
                 "reason",
             ],
@@ -122,7 +122,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
             "Read arxiv_cs_ai_recent_authors_*.csv, keep rows where "
-            "likely_chinese_name=True, and export author names plus paper links."
+            "likely_chinese_name=True, and export paper titles, links, abstracts, "
+            "and author names."
         )
     )
     parser.add_argument(

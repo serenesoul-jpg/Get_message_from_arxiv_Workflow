@@ -15,20 +15,29 @@ import re
 import ssl
 import sys
 import time
+import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Iterable
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 
 DEFAULT_URL = "https://arxiv.org/list/cs.AI/recent?skip=0&show=2000"
+DEFAULT_API_URL = "https://export.arxiv.org/api/query"
+DEFAULT_CATEGORY = "cs.AI"
+DEFAULT_START = 0
+DEFAULT_MAX_RESULTS = 2000
 USER_AGENT = (
-    "Mozilla/5.0 (compatible; arxiv-cs-ai-recent-scraper/1.0; "
-    "+https://arxiv.org/help/robots)"
+    "Mozilla/5.0 (compatible; arxiv-cs-ai-recent-scraper/1.1; "
+    "+https://arxiv.org/help/api)"
 )
 ARXIV_HEADING_DATE_FORMAT = "%a, %d %b %Y"
+ATOM_NS = "http://www.w3.org/2005/Atom"
+ARXIV_NS = "http://arxiv.org/schemas/atom"
+NS = {"atom": ATOM_NS, "arxiv": ARXIV_NS}
 
 
 COMMON_CHINESE_SURNAMES = {
@@ -280,10 +289,48 @@ class Paper:
     section: str
     abstract_url: str
     pdf_url: str
+    abstract: str = ""
+    published: str = ""
+    updated: str = ""
 
     @property
     def likely_chinese_authors(self) -> list[str]:
         return [flag.name for flag in self.author_flags if flag.likely_chinese_name]
+
+
+def validate_archive_date_value(value: str) -> str:
+    try:
+        return datetime.strptime(value, "%Y-%m-%d").strftime("%Y-%m-%d")
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("Date must use YYYY-MM-DD format.") from exc
+
+
+def build_search_query(category: str, submitted_date: str | None) -> str:
+    query = f"cat:{category}"
+    if submitted_date:
+        date_token = submitted_date.replace("-", "")
+        query = f"{query} AND submittedDate:[{date_token}0000 TO {date_token}2359]"
+    return query
+
+
+def build_arxiv_api_url(
+    api_url: str,
+    category: str,
+    start: int,
+    max_results: int,
+    submitted_date: str | None = None,
+) -> str:
+    query = urlencode(
+        {
+            "search_query": build_search_query(category, submitted_date),
+            "start": start,
+            "max_results": max_results,
+            "sortBy": "submittedDate",
+            "sortOrder": "descending",
+        }
+    )
+    separator = "&" if "?" in api_url else "?"
+    return f"{api_url}{separator}{query}"
 
 
 def build_ssl_context(verify_tls: bool) -> ssl.SSLContext:
@@ -298,7 +345,7 @@ def build_ssl_context(verify_tls: bool) -> ssl.SSLContext:
         return ssl.create_default_context()
 
 
-def fetch_html(url: str, timeout: int, retries: int, sleep_seconds: float, verify_tls: bool) -> str:
+def fetch_text(url: str, timeout: int, retries: int, sleep_seconds: float, verify_tls: bool) -> str:
     request = Request(url, headers={"User-Agent": USER_AGENT})
     context = build_ssl_context(verify_tls)
     last_error: Exception | None = None
@@ -316,10 +363,23 @@ def fetch_html(url: str, timeout: int, retries: int, sleep_seconds: float, verif
     raise RuntimeError(f"Failed to fetch {url}: {last_error}") from last_error
 
 
+def fetch_html(url: str, timeout: int, retries: int, sleep_seconds: float, verify_tls: bool) -> str:
+    return fetch_text(url, timeout, retries, sleep_seconds, verify_tls)
+
+
 def clean_text(value: str) -> str:
     value = re.sub(r"<[^>]+>", " ", value)
     value = html.unescape(value)
     return re.sub(r"\s+", " ", value).strip()
+
+
+def normalize_api_text(value: str | None) -> str:
+    return re.sub(r"\s+", " ", html.unescape(value or "")).strip()
+
+
+def find_atom_text(entry: ET.Element, path: str) -> str:
+    node = entry.find(path, NS)
+    return normalize_api_text(node.text if node is not None else "")
 
 
 def extract_div(fragment: str, class_name: str) -> str:
@@ -352,6 +412,76 @@ def absolute_arxiv_url(path: str) -> str:
     if path.startswith("http://") or path.startswith("https://"):
         return path
     return "https://arxiv.org" + path
+
+
+def extract_arxiv_id(entry_id: str) -> str:
+    arxiv_id = entry_id.rstrip("/").rsplit("/", 1)[-1]
+    return re.sub(r"v\d+$", "", arxiv_id)
+
+
+def normalize_arxiv_url(url: str) -> str:
+    return url.replace("http://arxiv.org/", "https://arxiv.org/", 1)
+
+
+def extract_pdf_url(entry: ET.Element) -> str:
+    for link in entry.findall("atom:link", NS):
+        title = link.attrib.get("title", "").lower()
+        link_type = link.attrib.get("type", "").lower()
+        href = link.attrib.get("href", "")
+        if href and (title == "pdf" or link_type == "application/pdf"):
+            return normalize_arxiv_url(href)
+    return ""
+
+
+def parse_arxiv_api_entry(entry: ET.Element, category: str) -> Paper:
+    entry_id = find_atom_text(entry, "atom:id")
+    arxiv_id = extract_arxiv_id(entry_id)
+    authors = [
+        normalize_api_text(name.text)
+        for name in entry.findall("atom:author/atom:name", NS)
+        if normalize_api_text(name.text)
+    ]
+    categories = [
+        category_node.attrib.get("term", "").strip()
+        for category_node in entry.findall("atom:category", NS)
+        if category_node.attrib.get("term", "").strip()
+    ]
+    comments = find_atom_text(entry, "arxiv:comment")
+    published = find_atom_text(entry, "atom:published")
+    flags = [flag_likely_chinese_name(author) for author in authors]
+
+    return Paper(
+        arxiv_id=arxiv_id,
+        title=find_atom_text(entry, "atom:title"),
+        authors=authors,
+        author_flags=flags,
+        subjects="; ".join(categories),
+        comments=comments,
+        section=f"API: {category} submittedDate desc",
+        abstract_url=normalize_arxiv_url(entry_id) or f"https://arxiv.org/abs/{arxiv_id}",
+        pdf_url=extract_pdf_url(entry),
+        abstract=find_atom_text(entry, "atom:summary"),
+        published=published,
+        updated=find_atom_text(entry, "atom:updated"),
+    )
+
+
+def parse_arxiv_api_feed(feed_xml: str, category: str) -> list[Paper]:
+    try:
+        root = ET.fromstring(feed_xml)
+    except ET.ParseError as exc:
+        raise ValueError(f"Failed to parse arXiv API XML: {exc}") from exc
+
+    return [parse_arxiv_api_entry(entry, category) for entry in root.findall("atom:entry", NS)]
+
+
+def extract_api_date(papers: list[Paper]) -> str:
+    if papers and papers[0].published:
+        try:
+            return datetime.fromisoformat(papers[0].published.replace("Z", "+00:00")).strftime("%Y-%m-%d")
+        except ValueError:
+            pass
+    return datetime.now().strftime("%Y-%m-%d")
 
 
 def parse_papers(page_html: str) -> list[Paper]:
@@ -515,6 +645,9 @@ def write_papers_csv(path: Path, papers: list[Paper]) -> None:
                 "section",
                 "abstract_url",
                 "pdf_url",
+                "abstract",
+                "published",
+                "updated",
             ],
         )
         writer.writeheader()
@@ -530,6 +663,9 @@ def write_papers_csv(path: Path, papers: list[Paper]) -> None:
                     "section": paper.section,
                     "abstract_url": paper.abstract_url,
                     "pdf_url": paper.pdf_url,
+                    "abstract": paper.abstract,
+                    "published": paper.published,
+                    "updated": paper.updated,
                 }
             )
 
@@ -546,6 +682,7 @@ def write_authors_csv(path: Path, papers: list[Paper]) -> None:
                 "confidence",
                 "reason",
                 "abstract_url",
+                "abstract",
             ],
         )
         writer.writeheader()
@@ -560,6 +697,7 @@ def write_authors_csv(path: Path, papers: list[Paper]) -> None:
                         "confidence": f"{flag.confidence:.2f}",
                         "reason": flag.reason,
                         "abstract_url": paper.abstract_url,
+                        "abstract": paper.abstract,
                     }
                 )
 
@@ -584,16 +722,52 @@ def write_outputs(output_dir: Path, papers: list[Paper], output_date: str) -> tu
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         description=(
-            "Scrape https://arxiv.org/list/cs.AI/recent and flag likely Chinese "
-            "romanized author names for manual review."
+            "Scrape recent arXiv papers through the arXiv API and flag likely "
+            "Chinese romanized author names for manual review."
         )
+    )
+    parser.add_argument(
+        "--source",
+        choices=["api", "html"],
+        default="api",
+        help="Data source. Default: api. Use html for the legacy arXiv listing parser.",
+    )
+    parser.add_argument(
+        "--api-url",
+        default=DEFAULT_API_URL,
+        help=f"arXiv API endpoint. Default: {DEFAULT_API_URL}",
+    )
+    parser.add_argument(
+        "--category",
+        default=DEFAULT_CATEGORY,
+        help=f"arXiv category query for API mode. Default: {DEFAULT_CATEGORY}",
+    )
+    parser.add_argument(
+        "--start",
+        type=int,
+        default=DEFAULT_START,
+        help=f"First result offset for API mode. Default: {DEFAULT_START}.",
+    )
+    parser.add_argument(
+        "--max-results",
+        type=int,
+        default=DEFAULT_MAX_RESULTS,
+        help=f"Maximum results for API mode. Default: {DEFAULT_MAX_RESULTS}.",
+    )
+    parser.add_argument(
+        "--submitted-date",
+        type=validate_archive_date_value,
+        help=(
+            "Only fetch papers submitted on this date in API mode, using YYYY-MM-DD. "
+            "The date also becomes the default output folder."
+        ),
     )
     parser.add_argument(
         "--url",
         default=DEFAULT_URL,
         help=(
-            "Source URL. Default fetches the full recent listing with skip=0&show=2000: "
-            f"{DEFAULT_URL}"
+            "Legacy HTML source URL for --source html. Default fetches the full recent "
+            f"listing with skip=0&show=2000: {DEFAULT_URL}"
         ),
     )
     parser.add_argument("--output-dir", default="outputs", help="Directory for CSV/JSON files.")
@@ -601,7 +775,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--date",
         help=(
             "Archive date folder in YYYY-MM-DD format. "
-            "Default: parse the arXiv listing date, then fall back to local date."
+            "Default: use first API paper published date, parse the HTML listing date, "
+            "then fall back to local date."
         ),
     )
     parser.add_argument("--html-file", help="Parse a saved arXiv HTML file instead of fetching.")
@@ -619,19 +794,41 @@ def build_arg_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_arg_parser().parse_args(argv)
 
-    if args.html_file:
-        page_html = Path(args.html_file).read_text(encoding="utf-8")
-    else:
-        if args.insecure:
-            print("Warning: TLS certificate verification is disabled.", file=sys.stderr)
-        page_html = fetch_html(args.url, args.timeout, args.retries, args.sleep, not args.insecure)
-
-    papers = parse_papers(page_html)
-    if not papers:
-        print("No papers found. The arXiv page structure may have changed.", file=sys.stderr)
+    if args.max_results < 1:
+        print("--max-results must be at least 1.", file=sys.stderr)
+        return 2
+    if args.start < 0:
+        print("--start must be 0 or greater.", file=sys.stderr)
         return 2
 
-    output_date = args.date or extract_listing_date(page_html)
+    if args.insecure:
+        print("Warning: TLS certificate verification is disabled.", file=sys.stderr)
+
+    if args.html_file:
+        page_html = Path(args.html_file).read_text(encoding="utf-8")
+        papers = parse_papers(page_html)
+        output_date = args.date or extract_listing_date(page_html)
+    elif args.source == "html":
+        page_html = fetch_html(args.url, args.timeout, args.retries, args.sleep, not args.insecure)
+        papers = parse_papers(page_html)
+        output_date = args.date or extract_listing_date(page_html)
+    else:
+        api_url = build_arxiv_api_url(
+            args.api_url,
+            args.category,
+            args.start,
+            args.max_results,
+            args.submitted_date,
+        )
+        feed_xml = fetch_text(api_url, args.timeout, args.retries, args.sleep, not args.insecure)
+        papers = parse_arxiv_api_feed(feed_xml, args.category)
+        output_date = args.date or args.submitted_date or extract_api_date(papers)
+
+    if not papers:
+        source = "arXiv API feed" if args.source == "api" and not args.html_file else "arXiv HTML listing"
+        print(f"No papers found in the {source}.", file=sys.stderr)
+        return 2
+
     papers_csv, authors_csv, json_path = write_outputs(Path(args.output_dir), papers, output_date)
     flagged_count = sum(len(paper.likely_chinese_authors) for paper in papers)
     print(f"Parsed papers: {len(papers)}")

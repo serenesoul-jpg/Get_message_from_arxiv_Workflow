@@ -29,5 +29,12 @@
     "hook_event_name": "SessionStart",
     "source": "startup",
     "model": "gpt-5.5"
+  },
+  {
+    "session_id": "5ba8f7fb-6ae7-44f5-a6bc-0f530c6857f6",
+    "transcript_path": "C:\\Users\\liuch\\.claude\\projects\\d--Users-liuch-Desktop-code-Get-message-from-arxiv-Workflow\\5ba8f7fb-6ae7-44f5-a6bc-0f530c6857f6.jsonl",
+    "cwd": "d:\\Users\\liuch\\Desktop\\code\\Get_message_from_arxiv_Workflow",
+    "hook_event_name": "SessionStart",
+    "source": "startup"
   }
 ]
