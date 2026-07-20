@@ -2,3 +2,8 @@ __pycache__/
 *.py[cod]
 outputs/
 cleaned_outputs/
+.env
+.env.*
+!.env.example
+pipeline_outputs/
+cache/

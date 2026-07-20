@@ -135,3 +135,100 @@ To clean a specific date or file:
 python .\clean_likely_chinese_authors.py --date 2026-07-14
 python .\clean_likely_chinese_authors.py --input-csv .\outputs\2026-07-14\arxiv_cs_ai_recent_authors_20260714_174921.csv
 ```
+
+## Semi-Automated Outreach Pipeline
+
+The repository now includes a staged pipeline for AI-scholar outreach. It keeps
+human review in the loop for network matching and final sending.
+
+1. Scrape papers as before:
+
+```powershell
+python .\scrape_arxiv_recent.py --submitted-date 2026-07-15 --max-results 200
+```
+
+2. Build likely Chinese-name author candidates from the latest scraper JSON:
+
+```powershell
+python .\pipeline.py --input-dir .\outputs
+```
+
+Or use a specific JSON file:
+
+```powershell
+python .\pipeline.py --input-json .\outputs\2026-07-15\arxiv_cs_ai_recent_YYYYMMDD_HHMMSS.json
+```
+
+3. Configure model API keys locally. Copy `.env.example` to `.env`, then fill in
+real values. Do not commit `.env`.
+
+```text
+OPENAI_PROXY_BASE_URL=https://openai-proxy.miracleplus.com
+GPT_API_KEY=...
+GPT_MODEL=...
+DEEPSEEK_API_KEY=...
+DEEPSEEK_MODEL=deepseek-v4-flash
+```
+
+4. Optionally call the GPT-compatible model for paper tags:
+
+```powershell
+python .\pipeline.py --input-json .\outputs\2026-07-15\arxiv_cs_ai_recent_YYYYMMDD_HHMMSS.json --analyze-papers --analysis-limit 10
+```
+
+5. Optionally call the DeepSeek-compatible model for email drafts:
+
+```powershell
+python .\pipeline.py --input-json .\outputs\2026-07-15\arxiv_cs_ai_recent_YYYYMMDD_HHMMSS.json --generate-emails --email-limit 5
+```
+
+The email prompt lives in `prompts\cold_email_prompt.md` so you can tune the
+style without changing Python code.
+
+6. Dry-run Feishu write-back from a generated pipeline CSV:
+
+```powershell
+python .\feishu_sync.py --input-csv .\pipeline_outputs\outreach_candidates_YYYYMMDD_HHMMSS.csv --base-token <base_token> --table-id <table_id>
+```
+
+Add `--execute` only when you are ready to create records in Feishu:
+
+```powershell
+python .\feishu_sync.py --input-csv .\pipeline_outputs\outreach_candidates_YYYYMMDD_HHMMSS.csv --base-token <base_token> --table-id <table_id> --execute
+```
+
+Suggested review states:
+
+- `是否在人脉库`: `待查`, `是`, `否`, `不确定`
+- `信息状态`: `待补联系方式`, `待确认邮箱归属`, `待查人脉库`, `可外联`, `低置信度跳过`
+- `是否发送邮件`: keep manual; the scripts do not send email.
+
+### Faster Contact Finding
+
+Contact lookup is paper-centric for speed: each unique paper is queried once,
+then all candidate authors share the same cached evidence.
+
+Fast API/PDF contact enrichment:
+
+```powershell
+python .\pipeline.py --input-json .\outputs\2026-07-15\arxiv_cs_ai_recent_YYYYMMDD_HHMMSS.json --find-contacts --contact-workers 6 --pdf-pages 2
+```
+
+What it does:
+
+- Calls Semantic Scholar metadata API once per paper for author metadata.
+- Downloads each arXiv PDF once and caches it under `cache\contact_finder\`.
+- Extracts only the first 2 pages for email and institution hints.
+- Assigns an email automatically only when it safely matches the author name, or when the paper has a single author.
+- Keeps paper-level unmatched emails in `候选理由` instead of writing them into `联系方式`.
+
+For harder PDF layouts, add one GPT-compatible call per paper to map first-page
+emails/institutions to the target authors:
+
+```powershell
+python .\pipeline.py --input-json .\outputs\2026-07-15\arxiv_cs_ai_recent_YYYYMMDD_HHMMSS.json --find-contacts --resolve-contacts-with-gpt --contact-workers 6 --pdf-pages 2
+```
+
+Use `--no-pdf` to test metadata-only lookup, or `--no-semantic-scholar` to test
+PDF-only lookup.
+

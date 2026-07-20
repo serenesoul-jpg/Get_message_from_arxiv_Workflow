@@ -1,0 +1,141 @@
+#!/usr/bin/env python3
+"""Feishu Base write-back helper for pipeline CSV files.
+
+By default this script runs lark-cli with --dry-run. Pass --execute to actually
+create records in the target table.
+"""
+
+from __future__ import annotations
+
+import argparse
+import csv
+import json
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Any
+
+
+DEFAULT_FIELDS = [
+    "姓名",
+    "是否在人脉库",
+    "所在机构",
+    "论文链接",
+    "论文标题",
+    "论文摘要",
+    "联系方式类型",
+    "联系方式",
+    "邮件主题",
+    "邮件正文",
+    "是否发送邮件",
+]
+
+SELECT_OPTIONS = {
+    "是否在人脉库": {"是", "否"},
+    "是否发送邮件": {"是", "否"},
+}
+MULTI_SELECT_FIELDS = {"联系方式类型"}
+
+
+def normalize_cell(field: str, value: str) -> Any:
+    value = (value or "").strip()
+    if not value:
+        return None
+    if field in SELECT_OPTIONS:
+        return value if value in SELECT_OPTIONS[field] else None
+    if field in MULTI_SELECT_FIELDS:
+        values = [part.strip() for part in value.replace("；", ";").split(";") if part.strip()]
+        return values or None
+    return value
+
+
+def load_rows(input_csv: Path, fields: list[str]) -> list[list[Any]]:
+    with input_csv.open("r", newline="", encoding="utf-8-sig") as handle:
+        reader = csv.DictReader(handle)
+        rows: list[list[Any]] = []
+        for row in reader:
+            rows.append([normalize_cell(field, row.get(field, "")) for field in fields])
+    return rows
+
+
+def chunked(rows: list[list[Any]], size: int) -> list[list[list[Any]]]:
+    return [rows[index : index + size] for index in range(0, len(rows), size)]
+
+
+def build_lark_cli_command(args: list[str]) -> list[str]:
+    executable = shutil.which("lark-cli.ps1") or shutil.which("lark-cli.cmd") or shutil.which("lark-cli")
+    if not executable:
+        raise FileNotFoundError("lark-cli was not found on PATH.")
+    if executable.lower().endswith(".ps1"):
+        return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", executable, *args]
+    return [executable, *args]
+
+
+def sync_csv_to_feishu(
+    input_csv: Path,
+    base_token: str,
+    table_id: str,
+    fields: list[str],
+    execute: bool,
+    batch_size: int = 200,
+) -> None:
+    rows = load_rows(input_csv, fields)
+    for batch in chunked(rows, batch_size):
+        payload = json.dumps({"fields": fields, "rows": batch}, ensure_ascii=False)
+        payload_path = input_csv.parent / "feishu_batch_create_payload.json"
+        payload_path.write_text(payload, encoding="utf-8")
+        command = build_lark_cli_command(
+            [
+                "base",
+                "+record-batch-create",
+                "--base-token",
+                base_token,
+                "--table-id",
+                table_id,
+                "--json",
+                f"@{payload_path.as_posix()}",
+                "--format",
+                "json",
+            ]
+        )
+        if not execute:
+            command.append("--dry-run")
+        subprocess.run(command, check=True)
+
+
+def build_arg_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description="Write pipeline CSV rows into a Feishu Base table.")
+    parser.add_argument("--input-csv", type=Path, required=True)
+    parser.add_argument("--base-token", required=True)
+    parser.add_argument("--table-id", required=True)
+    parser.add_argument(
+        "--field",
+        action="append",
+        dest="fields",
+        help="Field to write, in order. Repeat to override the default field list.",
+    )
+    parser.add_argument("--batch-size", type=int, default=200)
+    parser.add_argument("--execute", action="store_true", help="Actually create records. Default is dry-run.")
+    return parser
+
+
+def main() -> int:
+    args = build_arg_parser().parse_args()
+    fields = args.fields or DEFAULT_FIELDS
+    sync_csv_to_feishu(
+        input_csv=args.input_csv,
+        base_token=args.base_token,
+        table_id=args.table_id,
+        fields=fields,
+        execute=args.execute,
+        batch_size=args.batch_size,
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+
+
+
