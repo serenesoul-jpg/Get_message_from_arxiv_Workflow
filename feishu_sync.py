@@ -12,7 +12,6 @@ import csv
 import json
 import shutil
 import subprocess
-import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -24,15 +23,23 @@ DEFAULT_FIELDS = [
     "论文链接",
     "论文标题",
     "论文摘要",
+    "研究方向标签",
+    "关键词",
     "联系方式类型",
     "联系方式",
+    "候选分数",
+    "候选理由",
+    "信息状态",
+    "是否需要人工复核",
     "邮件主题",
     "邮件正文",
     "是否发送邮件",
 ]
 
 SELECT_OPTIONS = {
-    "是否在人脉库": {"是", "否"},
+    "是否在人脉库": {"待查", "是", "否", "不确定"},
+    "信息状态": {"待补联系方式", "待确认邮箱归属", "待查人脉库", "可外联", "低置信度跳过"},
+    "是否需要人工复核": {"是", "否"},
     "是否发送邮件": {"是", "否"},
 }
 MULTI_SELECT_FIELDS = {"联系方式类型"}
@@ -81,9 +88,9 @@ def sync_csv_to_feishu(
     batch_size: int = 200,
 ) -> None:
     rows = load_rows(input_csv, fields)
-    for batch in chunked(rows, batch_size):
+    for batch_index, batch in enumerate(chunked(rows, batch_size), start=1):
         payload = json.dumps({"fields": fields, "rows": batch}, ensure_ascii=False)
-        payload_path = input_csv.parent / "feishu_batch_create_payload.json"
+        payload_path = input_csv.parent / f"feishu_batch_create_payload_{batch_index}.json"
         payload_path.write_text(payload, encoding="utf-8")
         command = build_lark_cli_command(
             [
@@ -136,6 +143,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-
-
-
