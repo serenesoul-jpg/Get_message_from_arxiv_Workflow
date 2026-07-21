@@ -1,9 +1,20 @@
+# Python
 __pycache__/
 *.py[cod]
-outputs/
-cleaned_outputs/
+
+# Environment / secrets
 .env
 .env.*
 !.env.example
+
+# All outputs (contain scraped data, author info, emails, etc.)
+outputs/
+
+# Pipeline outputs (contain outreach candidates with emails & email drafts)
 pipeline_outputs/
+
+# Cache (downloaded PDFs, contact finder debug)
 cache/
+
+# Logs
+logs/

@@ -45,5 +45,23 @@
     "model": "gpt-5.6-terra",
     "permission_mode": "bypassPermissions",
     "source": "startup"
+  },
+  {
+    "session_id": "019f8408-7167-79b0-8e91-16091efad81a",
+    "transcript_path": "C:\\Users\\liuch\\.codex\\sessions\\2026\\07\\21\\rollout-2026-07-21T17-36-14-019f8408-7167-79b0-8e91-16091efad81a.jsonl",
+    "cwd": "D:\\Users\\liuch\\Desktop\\code\\Get_message_from_arxiv_Workflow",
+    "hook_event_name": "SessionStart",
+    "model": "gpt-5.5",
+    "permission_mode": "default",
+    "source": "startup"
+  },
+  {
+    "session_id": "019f8408-7167-79b0-8e91-16091efad81a",
+    "transcript_path": "\\\\?\\C:\\Users\\liuch\\.codex\\sessions\\2026\\07\\21\\rollout-2026-07-21T17-36-14-019f8408-7167-79b0-8e91-16091efad81a.jsonl",
+    "cwd": "D:\\Users\\liuch\\Desktop\\code\\Get_message_from_arxiv_Workflow",
+    "hook_event_name": "SessionStart",
+    "model": "gpt-5.5",
+    "permission_mode": "default",
+    "source": "resume"
   }
 ]
