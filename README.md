@@ -1,259 +1,162 @@
-# arXiv cs.AI Recent Scraper
+# arXiv Scholar Outreach Workflow
 
-Scrapes recent arXiv papers through the arXiv API, then exports:
+End-to-end pipeline that scrapes recent arXiv papers, identifies likely Chinese-heritage scholars, enriches their contact info, drafts personalized cold emails, and syncs everything into Feishu Base for team review.
 
-- paper-level CSV with titles, authors, abstracts, subjects, comments, and links
-- author-level CSV for author-name review
-- full JSON
+## Quick Start
 
-The arXiv API does not require an API key.
+``powershell
+# One-command daily workflow (scrape -> pipeline -> Feishu)
+python run_arxiv_feishu_workflow.py 
+  --submitted-date 2026-07-19 
+  --table-name "7.19mapping" 
+  --limit 40 
+  --feishu-url "https://eturetech.feishu.cn/wiki/..." 
+  --execute
+``
 
-Run:
+Remove --execute for a dry run. See [WORKFLOW.md](WORKFLOW.md) for the full daily-template and Codex prompt.
 
-```powershell
-python .\scrape_arxiv_recent.py
-```
+## Pipeline Stages
 
-By default this queries recent `cs.AI` papers with submitted-date sorting:
-
-```text
-https://export.arxiv.org/api/query?search_query=cat:cs.AI&start=0&max_results=2000&sortBy=submittedDate&sortOrder=descending
-```
-
-Outputs are written by archive date:
-
-```text
-outputs\
-  2026-07-14\
-    arxiv_cs_ai_recent_papers_20260714_171207.csv
-    arxiv_cs_ai_recent_authors_20260714_171207.csv
-    arxiv_cs_ai_recent_20260714_171207.json
-```
-
-The script uses the first API result's `published` date for the output folder. If it
-cannot find one, it falls back to your local date. To force a specific archive date,
-for example when backfilling saved data:
-
-```powershell
-python .\scrape_arxiv_recent.py --date 2026-07-14
-```
-
-To fetch every API result submitted on a specific date:
-
-```powershell
-python .\scrape_arxiv_recent.py --submitted-date 2026-07-15
-```
-
-`--submitted-date` filters the API query itself and also selects the output folder.
-By contrast, `--date` only overrides the output folder name.
-
-To fetch fewer results during testing:
-
-```powershell
-python .\scrape_arxiv_recent.py --max-results 10
-```
-
-To query a different arXiv category:
-
-```powershell
-python .\scrape_arxiv_recent.py --category cs.LG --max-results 100
-```
-
-The paper-level CSV includes these columns:
-
-- `arxiv_id`
-- `title`
-- `authors`
-- `likely_chinese_name_authors`
-- `subjects`
-- `comments`
-- `section`
-- `abstract_url`
-- `pdf_url`
-- `abstract`
-- `published`
-- `updated`
-
-The author flag is intentionally named `likely_chinese_name`, not "Chinese
-author". It uses romanized-name clues such as common Chinese family names and
-pinyin-like tokens. This is only a candidate list for manual review; it should
-not be treated as a definitive ethnicity, nationality, or identity judgment.
-
-## OAI-PMH Mode (Recommended for Bulk Harvesting)
-
-The standard arXiv API (--source api) rate-limits aggressively and returns
-HTTP 429 under sustained use. For reliable bulk harvesting, use the OAI-PMH
-source, which talks to arXiv's dedicated oaipmh.arxiv.org host and returns
-full abstracts:
+### 1. Scrape arXiv Papers
 
 `powershell
-python .\scrape_arxiv_recent.py --source oai --submitted-date 2026-07-16 --category cs.AI
+python scrape_arxiv_recent.py --source oai --submitted-date 2026-07-15 --category cs.AI
 `
 
-What it does:
+| Source | Flag | When to use |
+|--------|------|-------------|
+| **OAI-PMH** | --source oai | Bulk harvesting, full abstracts, no rate-limit (recommended) |
+| API | --source api | Quick tests, small batches |
+| HTML | --source html | Legacy, no abstracts |
 
-- Queries ListRecords on https://oaipmh.arxiv.org/oai with set=cs:cs:AI
-  and a datestamp window starting at --submitted-date.
-- Follows OAI resumption tokens to paginate.
-- Filters by the arXiv <created> date so only papers first **submitted** on
-  the target date are kept. This matches the API's submittedDate semantics.
-- --oai-window-days (default 3) widens the datestamp window to absorb OAI
-  indexing lag; the <created> filter still keeps the result exact.
+Key flags: --max-results, --oai-window-days, --date (override output folder), --category cs.LG.
 
-Note: OAI <created> is the submission date, while the HTML listing date is
-the announcement date. The two paper sets are usually different, so an OAI run
-and an HTML run for the "same" day are not expected to overlap.
+Output goes to outputs/<category>/<date>/ as three files per run:
 
-## Legacy HTML Mode
+- rxiv_cs_ai_recent_papers_YYYYMMDD_HHMMSS.csv — paper rows
+- rxiv_cs_ai_recent_authors_YYYYMMDD_HHMMSS.csv — author rows
+- rxiv_cs_ai_recent_YYYYMMDD_HHMMSS.json — full JSON
 
-The old arXiv recent-listing HTML parser is still available for saved HTML or
-explicit legacy scraping. HTML mode can extract titles, authors, subjects,
-comments, and links, but it does not include abstract text.
+### 2. Clean Author Candidates
 
-If you have already saved the arXiv HTML page:
+`powershell
+python clean_likely_chinese_authors.py --date 2026-07-15
+`
 
-```powershell
-python .\scrape_arxiv_recent.py --html-file .\recent.html
-```
+Filters author rows where likely_chinese_name=True into outputs/cleaned/<date>/.
 
-To fetch and parse the legacy HTML listing URL:
+### 3. Pipeline — Screen, Enrich, Analyze, Draft
 
-```powershell
-python .\scrape_arxiv_recent.py --source html
-```
+`powershell
+python pipeline.py --input-dir outputs --find-contacts --analyze-papers --generate-emails
+`
 
-To capture only the default first HTML page:
+| Step | Flag | What it does |
+|------|------|--------------|
+| Screen | (default) | Score and filter likely Chinese-name candidates |
+| Contact enrichment | --find-contacts | Semantic Scholar API + PDF first-page extraction |
+| GPT contact resolve | --resolve-contacts-with-gpt | One GPT call per paper to map emails to authors |
+| Paper analysis | --analyze-papers | Fill research-direction tags and keywords via GPT |
+| Email drafting | --generate-emails | Generate personalized cold-email drafts via DeepSeek |
 
-```powershell
-python .\scrape_arxiv_recent.py --source html --url https://arxiv.org/list/cs.AI/recent
-```
+Contact tuning: --contact-workers 6, --pdf-pages 2, --no-pdf, --no-semantic-scholar.
 
-## Clean Flagged Authors
+Results go to pipeline_outputs/outreach/ as CSV + JSON pairs.
 
-After scraping, export only rows where `likely_chinese_name=True`:
+### 4. Sync to Feishu Base
 
-```powershell
-python .\clean_likely_chinese_authors.py
-```
+`powershell
+# Create new records
+python feishu_sync.py --input-csv pipeline.csv --base-token TOKEN --table-id ID --execute
 
-The script reads the latest `arxiv_cs_ai_recent_authors_*.csv` under
-`outputs\` and writes:
+# Update existing records
+python update_feishu_records_from_csv.py --input-csv pipeline.csv --base-token TOKEN --table-id ID --execute
+`
 
-```text
-cleaned_outputs\
-  2026-07-14\
-    likely_chinese_authors_20260714_175500.csv
-```
+Omit --execute for a dry run.
 
-Each cleaned row contains:
+## Project Structure
 
-- `author_name`
-- `paper_link`
-- `arxiv_id`
-- `paper_title`
-- `confidence`
-- `reason`
+`
+.
+├── scrape_arxiv_recent.py       # Step 1: arXiv scraper (API / OAI-PMH / HTML)
+├── clean_likely_chinese_authors.py  # Step 2: filter flagged authors
+├── pipeline.py                  # Step 3: screen → enrich → analyze → draft
+├── feishu_sync.py               # Step 4a: create Feishu records
+├── update_feishu_records_from_csv.py  # Step 4b: update Feishu records
+├── run_arxiv_feishu_workflow.py # One-command runner for all steps
+│
+├── author_screening.py          # Candidate scoring logic
+├── contact_finder.py            # API + PDF contact enrichment
+├── author_enrichment.py         # Basic author contact helpers
+├── email_generator.py           # Cold email drafting via LLM
+├── paper_analysis.py            # LLM-assisted paper tagging
+├── llm_client.py                # OpenAI-compatible Chat Completions client
+├── models.py                    # Shared data structures
+│
+├── prompts/
+│   └── cold_email_prompt.md     # Editable email-draft prompt
+│
+├── outputs/                     # Scraper output (git-ignored)
+│   ├── cs_ai/                   # cs.AI papers, dated subdirs
+│   ├── cs_cl/                   # cs.CL papers
+│   ├── cs_cv/                   # cs.CV papers
+│   ├── cs_lg/                   # cs.LG papers
+│   ├── cleaned/                 # Filtered author candidates
+│   ├── probes/                  # Debug / probe runs
+│   │   ├── date/
+│   │   ├── html/
+│   │   └── oai/
+│   └── test/                    # Test runs
+│
+├── pipeline_outputs/            # Pipeline results (git-ignored)
+│   ├── outreach/                # Candidate CSV + JSON
+│   ├── feishu/                  # Feishu mapping & payload files
+│   └── feishu_record_updates/   # Per-record update payloads
+│
+├── cache/                       # Downloaded PDFs, debug (git-ignored)
+├── logs/                        # Runtime logs (git-ignored)
+│
+├── .env.example                 # Environment variable template
+├── .gitignore
+├── WORKFLOW.md                  # Daily-run template & Codex prompt
+└── README.md
+`
 
-To clean a specific date or file:
+## Environment Setup
 
-```powershell
-python .\clean_likely_chinese_authors.py --date 2026-07-14
-python .\clean_likely_chinese_authors.py --input-csv .\outputs\2026-07-14\arxiv_cs_ai_recent_authors_20260714_174921.csv
-```
+Copy .env.example to .env and fill in real values:
 
-## Semi-Automated Outreach Pipeline
-
-The repository now includes a staged pipeline for AI-scholar outreach. It keeps
-human review in the loop for network matching and final sending.
-
-1. Scrape papers as before:
-
-```powershell
-python .\scrape_arxiv_recent.py --submitted-date 2026-07-15 --max-results 200
-```
-
-2. Build likely Chinese-name author candidates from the latest scraper JSON:
-
-```powershell
-python .\pipeline.py --input-dir .\outputs
-```
-
-Or use a specific JSON file:
-
-```powershell
-python .\pipeline.py --input-json .\outputs\2026-07-15\arxiv_cs_ai_recent_YYYYMMDD_HHMMSS.json
-```
-
-3. Configure model API keys locally. Copy `.env.example` to `.env`, then fill in
-real values. Do not commit `.env`.
-
-```text
+`ini
 OPENAI_PROXY_BASE_URL=https://openai-proxy.miracleplus.com
+
+# Paper understanding / extraction model
 GPT_API_KEY=...
 GPT_MODEL=...
+
+# Cold email drafting model
 DEEPSEEK_API_KEY=...
 DEEPSEEK_MODEL=deepseek-v4-flash
-```
 
-4. Optionally call the GPT-compatible model for paper tags:
+# Optional — Semantic Scholar works without a key at lower rate limits
+SEMANTIC_SCHOLAR_API_KEY=
+OPENALEX_API_KEY=
+`
 
-```powershell
-python .\pipeline.py --input-json .\outputs\2026-07-15\arxiv_cs_ai_recent_YYYYMMDD_HHMMSS.json --analyze-papers --analysis-limit 10
-```
+Never commit .env.
 
-5. Optionally call the DeepSeek-compatible model for email drafts:
+## Privacy & .gitignore
 
-```powershell
-python .\pipeline.py --input-json .\outputs\2026-07-15\arxiv_cs_ai_recent_YYYYMMDD_HHMMSS.json --generate-emails --email-limit 5
-```
+The following directories are excluded from Git because they contain personal data (scholar emails, email drafts, contact details):
 
-The email prompt lives in `prompts\cold_email_prompt.md` so you can tune the
-style without changing Python code.
+- outputs/ — scraped papers and author info
+- pipeline_outputs/ — outreach candidates with emails and drafts
+- cache/ — downloaded PDFs and extracted contact text
+- logs/ — runtime logs
 
-6. Dry-run Feishu write-back from a generated pipeline CSV:
+Only code, prompts, and documentation are tracked in the repository.
 
-```powershell
-python .\feishu_sync.py --input-csv .\pipeline_outputs\outreach_candidates_YYYYMMDD_HHMMSS.csv --base-token <base_token> --table-id <table_id>
-```
+## A Note on "Likely Chinese Name"
 
-Add `--execute` only when you are ready to create records in Feishu:
-
-```powershell
-python .\feishu_sync.py --input-csv .\pipeline_outputs\outreach_candidates_YYYYMMDD_HHMMSS.csv --base-token <base_token> --table-id <table_id> --execute
-```
-
-Suggested review states:
-
-- `是否在人脉库`: `待查`, `是`, `否`, `不确定`
-- `信息状态`: `待补联系方式`, `待确认邮箱归属`, `待查人脉库`, `可外联`, `低置信度跳过`
-- `是否发送邮件`: keep manual; the scripts do not send email.
-
-### Faster Contact Finding
-
-Contact lookup is paper-centric for speed: each unique paper is queried once,
-then all candidate authors share the same cached evidence.
-
-Fast API/PDF contact enrichment:
-
-```powershell
-python .\pipeline.py --input-json .\outputs\2026-07-15\arxiv_cs_ai_recent_YYYYMMDD_HHMMSS.json --find-contacts --contact-workers 6 --pdf-pages 2
-```
-
-What it does:
-
-- Calls Semantic Scholar metadata API once per paper for author metadata.
-- Downloads each arXiv PDF once and caches it under `cache\contact_finder\`.
-- Extracts only the first 2 pages for email and institution hints.
-- Assigns an email automatically only when it safely matches the author name, or when the paper has a single author.
-- Keeps paper-level unmatched emails in `候选理由` instead of writing them into `联系方式`.
-
-For harder PDF layouts, add one GPT-compatible call per paper to map first-page
-emails/institutions to the target authors:
-
-```powershell
-python .\pipeline.py --input-json .\outputs\2026-07-15\arxiv_cs_ai_recent_YYYYMMDD_HHMMSS.json --find-contacts --resolve-contacts-with-gpt --contact-workers 6 --pdf-pages 2
-```
-
-Use `--no-pdf` to test metadata-only lookup, or `--no-semantic-scholar` to test
-PDF-only lookup.
-
+The likely_chinese_name flag uses romanized-name heuristics (common Chinese family names, pinyin-like tokens). It produces a **candidate list for manual review**, not a definitive ethnicity, nationality, or identity judgment.
