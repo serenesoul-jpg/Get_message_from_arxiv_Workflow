@@ -79,6 +79,31 @@ author". It uses romanized-name clues such as common Chinese family names and
 pinyin-like tokens. This is only a candidate list for manual review; it should
 not be treated as a definitive ethnicity, nationality, or identity judgment.
 
+## OAI-PMH Mode (Recommended for Bulk Harvesting)
+
+The standard arXiv API (--source api) rate-limits aggressively and returns
+HTTP 429 under sustained use. For reliable bulk harvesting, use the OAI-PMH
+source, which talks to arXiv's dedicated oaipmh.arxiv.org host and returns
+full abstracts:
+
+`powershell
+python .\scrape_arxiv_recent.py --source oai --submitted-date 2026-07-16 --category cs.AI
+`
+
+What it does:
+
+- Queries ListRecords on https://oaipmh.arxiv.org/oai with set=cs:cs:AI
+  and a datestamp window starting at --submitted-date.
+- Follows OAI resumption tokens to paginate.
+- Filters by the arXiv <created> date so only papers first **submitted** on
+  the target date are kept. This matches the API's submittedDate semantics.
+- --oai-window-days (default 3) widens the datestamp window to absorb OAI
+  indexing lag; the <created> filter still keeps the result exact.
+
+Note: OAI <created> is the submission date, while the HTML listing date is
+the announcement date. The two paper sets are usually different, so an OAI run
+and an HTML run for the "same" day are not expected to overlap.
+
 ## Legacy HTML Mode
 
 The old arXiv recent-listing HTML parser is still available for saved HTML or

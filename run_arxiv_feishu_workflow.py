@@ -213,7 +213,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--base-token", help="Feishu bitable/base token. Overrides --feishu-url.")
     parser.add_argument("--limit", type=int, default=40, help="Candidate row limit. Default: 40.")
     parser.add_argument("--category", default="cs.AI", help="arXiv category. Default: cs.AI.")
-    parser.add_argument("--max-results", type=int, default=2000, help="Scraper max results. Default: 2000.")
+    parser.add_argument(
+        "--source",
+        choices=["oai", "api", "html"],
+        default="oai",
+        help="Scraper data source. Default: oai (OAI-PMH, full abstracts, no rate-limit). Use api or html as fallback.",
+    )
+    parser.add_argument("--max-results", type=int, default=2000, help="Scraper max results (api mode only). Default: 2000.")
+    parser.add_argument("--oai-window-days", type=int, default=3, help="OAI datestamp window days (oai mode). Default: 3.")
     parser.add_argument("--output-dir", type=Path, default=Path("outputs"))
     parser.add_argument("--pipeline-output-dir", type=Path, default=Path("pipeline_outputs"))
     parser.add_argument("--contact-workers", type=int, default=4)
@@ -228,20 +235,23 @@ def main() -> int:
     base_token = resolve_base_token(args.feishu_url, args.base_token)
 
     if not args.skip_scrape:
-        run(
-            [
-                sys.executable,
-                "scrape_arxiv_recent.py",
-                "--submitted-date",
-                args.submitted_date,
-                "--category",
-                args.category,
-                "--max-results",
-                str(args.max_results),
-                "--output-dir",
-                str(args.output_dir),
-            ]
-        )
+        scraper_cmd = [
+            sys.executable,
+            "scrape_arxiv_recent.py",
+            "--submitted-date",
+            args.submitted_date,
+            "--category",
+            args.category,
+            "--source",
+            args.source,
+            "--output-dir",
+            str(args.output_dir),
+        ]
+        if args.source == "oai":
+            scraper_cmd.extend(["--oai-window-days", str(args.oai_window_days)])
+        if args.source == "api":
+            scraper_cmd.extend(["--max-results", str(args.max_results)])
+        run(scraper_cmd)
 
     scraper_json = latest_scraper_json(args.output_dir, args.submitted_date)
     run(

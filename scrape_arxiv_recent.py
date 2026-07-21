@@ -17,11 +17,11 @@ import sys
 import time
 import xml.etree.ElementTree as ET
 from dataclasses import asdict, dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Iterable
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from urllib.request import Request, urlopen
 
 
@@ -38,6 +38,11 @@ ARXIV_HEADING_DATE_FORMAT = "%a, %d %b %Y"
 ATOM_NS = "http://www.w3.org/2005/Atom"
 ARXIV_NS = "http://arxiv.org/schemas/atom"
 NS = {"atom": ATOM_NS, "arxiv": ARXIV_NS}
+OAI_PMH_NS = "http://www.openarchives.org/OAI/2.0/"
+ARXIV_OAI_NS = "http://arxiv.org/OAI/arXiv/"
+OAI_NS = {"oai": OAI_PMH_NS, "arxiv": ARXIV_OAI_NS}
+DEFAULT_OAI_URL = "https://oaipmh.arxiv.org/oai"
+OAI_PAGE_DELAY = 3.0
 
 
 COMMON_CHINESE_SURNAMES = {
@@ -484,6 +489,125 @@ def extract_api_date(papers: list[Paper]) -> str:
     return datetime.now().strftime("%Y-%m-%d")
 
 
+def category_to_oai_set(category: str) -> str:
+    """Convert an arXiv category (cs.AI) to an OAI-PMH setSpec (cs:cs:AI)."""
+    archive, _, subcategory = category.partition(".")
+    if not subcategory:
+        return archive
+    return f"{archive}:{archive}:{subcategory}"
+
+
+def build_oai_list_records_url(
+    base_url: str,
+    set_spec: str,
+    from_date: str | None,
+    until_date: str | None,
+    resumption_token: str | None = None,
+) -> str:
+    # A resumptionToken request may only carry verb + token per OAI-PMH.
+    if resumption_token:
+        return f"{base_url}?verb=ListRecords&resumptionToken={quote(resumption_token)}"
+    params = {"verb": "ListRecords", "metadataPrefix": "arXiv", "set": set_spec}
+    if from_date:
+        params["from"] = from_date
+    if until_date:
+        params["until"] = until_date
+    return f"{base_url}?{urlencode(params)}"
+
+
+def parse_oai_author_name(author_node: ET.Element) -> str:
+    keyname = (author_node.findtext("arxiv:keyname", "", OAI_NS) or "").strip()
+    forenames = (author_node.findtext("arxiv:forenames", "", OAI_NS) or "").strip()
+    if forenames and keyname:
+        return f"{forenames} {keyname}"
+    return keyname or forenames
+
+
+def parse_oai_record(record: ET.Element, category: str) -> Paper | None:
+    metadata = record.find("oai:metadata/arxiv:arXiv", OAI_NS)
+    if metadata is None:
+        return None
+
+    def text(path: str) -> str:
+        return normalize_api_text(metadata.findtext(path, "", OAI_NS))
+
+    arxiv_id = re.sub(r"v\d+$", "", text("arxiv:id").strip())
+    if not arxiv_id:
+        return None
+
+    authors = [
+        name
+        for name in (parse_oai_author_name(node) for node in metadata.findall("arxiv:authors/arxiv:author", OAI_NS))
+        if name
+    ]
+    categories = [token.strip() for token in text("arxiv:categories").split() if token.strip()]
+    created = text("arxiv:created")
+    flags = [flag_likely_chinese_name(author) for author in authors]
+
+    return Paper(
+        arxiv_id=arxiv_id,
+        title=text("arxiv:title"),
+        authors=authors,
+        author_flags=flags,
+        subjects="; ".join(categories) or category,
+        comments=text("arxiv:comments"),
+        section=f"OAI-PMH: {category} {category_to_oai_set(category)}",
+        abstract_url=f"https://arxiv.org/abs/{arxiv_id}",
+        pdf_url=f"https://arxiv.org/pdf/{arxiv_id}",
+        abstract=text("arxiv:abstract"),
+        # OAI <created> is the original arXiv submission date; reuse the
+        # published slot so downstream date inference stays consistent.
+        published=created,
+        updated=text("arxiv:updated"),
+    )
+
+
+def fetch_oai_records(
+    base_url: str,
+    category: str,
+    from_date: str | None,
+    until_date: str | None,
+    timeout: int,
+    retries: int,
+    sleep_seconds: float,
+    verify_tls: bool,
+) -> list[Paper]:
+    set_spec = category_to_oai_set(category)
+    papers: list[Paper] = []
+    resumption_token: str | None = None
+    while True:
+        url = build_oai_list_records_url(base_url, set_spec, from_date, until_date, resumption_token)
+        xml = fetch_text(url, timeout, retries, sleep_seconds, verify_tls)
+        root = ET.fromstring(xml)
+
+        error_node = root.find("oai:error", OAI_NS)
+        if error_node is not None:
+            code = error_node.attrib.get("code", "")
+            if code == "noRecordsMatch":
+                break
+            raise RuntimeError(f"OAI-PMH error {code!r}: {normalize_api_text(error_node.text)}")
+
+        list_records = root.find("oai:ListRecords", OAI_NS)
+        if list_records is None:
+            break
+        for record in list_records.findall("oai:record", OAI_NS):
+            parsed = parse_oai_record(record, category)
+            if parsed is not None:
+                papers.append(parsed)
+
+        rt_node = list_records.find("oai:resumptionToken", OAI_NS)
+        resumption_token = normalize_api_text(rt_node.text) if rt_node is not None and rt_node.text else None
+        if not resumption_token:
+            break
+        time.sleep(OAI_PAGE_DELAY)
+    return papers
+
+
+def filter_papers_by_created_date(papers: list[Paper], created_date: str) -> list[Paper]:
+    """Keep only papers whose OAI <created> date matches the target submission date."""
+    return [paper for paper in papers if paper.published == created_date]
+
+
 def parse_papers(page_html: str) -> list[Paper]:
     token_re = re.compile(
         r"(?P<section><h3\b[^>]*>.*?</h3>)|"
@@ -728,14 +852,19 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--source",
-        choices=["api", "html"],
+        choices=["api", "html", "oai"],
         default="api",
-        help="Data source. Default: api. Use html for the legacy arXiv listing parser.",
+        help="Data source. Default: api. Use html for the legacy listing parser; oai for OAI-PMH harvesting.",
     )
     parser.add_argument(
         "--api-url",
         default=DEFAULT_API_URL,
         help=f"arXiv API endpoint. Default: {DEFAULT_API_URL}",
+    )
+    parser.add_argument(
+        "--oai-url",
+        default=DEFAULT_OAI_URL,
+        help=f"OAI-PMH endpoint for --source oai. Default: {DEFAULT_OAI_URL}",
     )
     parser.add_argument(
         "--category",
@@ -758,9 +887,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--submitted-date",
         type=validate_archive_date_value,
         help=(
-            "Only fetch papers submitted on this date in API mode, using YYYY-MM-DD. "
+            "Only fetch papers submitted on this date (API and OAI modes), using YYYY-MM-DD. "
             "The date also becomes the default output folder."
         ),
+    )
+    parser.add_argument(
+        "--oai-window-days",
+        type=int,
+        default=3,
+        help="OAI datestamp window (days after --submitted-date) to absorb indexing lag. Default: 3.",
     )
     parser.add_argument(
         "--url",
@@ -812,6 +947,27 @@ def main(argv: list[str] | None = None) -> int:
         page_html = fetch_html(args.url, args.timeout, args.retries, args.sleep, not args.insecure)
         papers = parse_papers(page_html)
         output_date = args.date or extract_listing_date(page_html)
+    elif args.source == "oai":
+        if not args.submitted_date:
+            print("--source oai requires --submitted-date to bound the harvest.", file=sys.stderr)
+            return 2
+        window_until = (
+            datetime.strptime(args.submitted_date, "%Y-%m-%d") + timedelta(days=args.oai_window_days)
+        ).strftime("%Y-%m-%d")
+        oai_papers = fetch_oai_records(
+            args.oai_url,
+            args.category,
+            args.submitted_date,
+            window_until,
+            args.timeout,
+            args.retries,
+            args.sleep,
+            not args.insecure,
+        )
+        papers = filter_papers_by_created_date(oai_papers, args.submitted_date)
+        if args.max_results:
+            papers = papers[: args.max_results]
+        output_date = args.date or args.submitted_date
     else:
         api_url = build_arxiv_api_url(
             args.api_url,
@@ -825,7 +981,12 @@ def main(argv: list[str] | None = None) -> int:
         output_date = args.date or args.submitted_date or extract_api_date(papers)
 
     if not papers:
-        source = "arXiv API feed" if args.source == "api" and not args.html_file else "arXiv HTML listing"
+        if args.source == "oai":
+            source = "arXiv OAI-PMH feed"
+        elif args.source == "api" and not args.html_file:
+            source = "arXiv API feed"
+        else:
+            source = "arXiv HTML listing"
         print(f"No papers found in the {source}.", file=sys.stderr)
         return 2
 

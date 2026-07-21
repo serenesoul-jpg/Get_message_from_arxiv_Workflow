@@ -36,5 +36,14 @@
     "cwd": "d:\\Users\\liuch\\Desktop\\code\\Get_message_from_arxiv_Workflow",
     "hook_event_name": "SessionStart",
     "source": "startup"
+  },
+  {
+    "session_id": "019f83ad-fda7-7452-8472-ad2826b83e44",
+    "transcript_path": null,
+    "cwd": "D:\\Users\\liuch\\Desktop\\code\\Get_message_from_arxiv_Workflow",
+    "hook_event_name": "SessionStart",
+    "model": "gpt-5.6-terra",
+    "permission_mode": "bypassPermissions",
+    "source": "startup"
   }
 ]
