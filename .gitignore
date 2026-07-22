@@ -18,3 +18,8 @@ cache/
 
 # Logs
 logs/
+# Local agent/editor assistant metadata
+.agents/
+.claude/
+.codex/
+
