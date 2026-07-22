@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """Shared data structures for the arXiv outreach workflow."""
 
 from __future__ import annotations
@@ -52,6 +52,8 @@ class AuthorCandidate:
     affiliation: str = ""
     contact_type: str = ""
     contact: str = ""
+    education_level: str = ""
+    education_evidence: str = ""
     likely_chinese_name_candidate: bool = False
     candidate_score: float = 0.0
     candidate_reason: str = ""
@@ -73,6 +75,8 @@ class AuthorCandidate:
             "关键词": "; ".join(self.paper.keywords),
             "联系方式类型": self.contact_type,
             "联系方式": self.contact,
+            "学历层次": self.education_level,
+            "学历依据": self.education_evidence,
             "候选分数": f"{self.candidate_score:.2f}",
             "候选理由": self.candidate_reason,
             "信息状态": self.info_status,

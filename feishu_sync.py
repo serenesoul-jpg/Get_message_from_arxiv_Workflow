@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """Feishu Base write-back helper for pipeline CSV files.
 
 By default this script runs lark-cli with --dry-run. Pass --execute to actually
@@ -27,6 +27,8 @@ DEFAULT_FIELDS = [
     "关键词",
     "联系方式类型",
     "联系方式",
+    "学历层次",
+    "学历依据",
     "候选分数",
     "候选理由",
     "信息状态",

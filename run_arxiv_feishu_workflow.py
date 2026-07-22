@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """One-command arXiv outreach workflow for Feishu Base.
 
 This script orchestrates the existing scraper, enrichment pipeline, and Feishu
@@ -40,6 +40,8 @@ FIELD_DEFINITIONS = [
         "options": [{"name": "邮箱"}, {"name": "微信"}, {"name": "领英"}, {"name": "未找到"}],
     },
     {"name": "联系方式", "type": "text"},
+    {"name": "学历层次", "type": "text"},
+    {"name": "学历依据", "type": "text"},
     {"name": "候选分数", "type": "text"},
     {"name": "候选理由", "type": "text"},
     {
@@ -226,6 +228,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--contact-workers", type=int, default=4)
     parser.add_argument("--pdf-pages", type=int, default=5)
     parser.add_argument("--skip-scrape", action="store_true", help="Use latest local JSON for --submitted-date.")
+    parser.add_argument(
+        "--skip-education",
+        action="store_true",
+        help="Skip public education lookup. By default the workflow fills 学历层次 and 学历依据.",
+    )
     parser.add_argument("--execute", action="store_true", help="Actually create table and records. Default is dry-run.")
     return parser
 
@@ -254,28 +261,29 @@ def main() -> int:
         run(scraper_cmd)
 
     scraper_json = latest_scraper_json(args.output_dir, args.submitted_date)
-    run(
-        [
-            sys.executable,
-            "pipeline.py",
-            "--input-json",
-            str(scraper_json),
-            "--output-dir",
-            str(args.pipeline_output_dir),
-            "--limit",
-            str(args.limit),
-            "--find-contacts",
-            "--contact-workers",
-            str(args.contact_workers),
-            "--pdf-pages",
-            str(args.pdf_pages),
-            "--resolve-contacts-with-gpt",
-            "--analyze-papers",
-            "--analysis-limit",
-            str(args.max_results),
-            "--generate-emails",
-        ]
-    )
+    pipeline_cmd = [
+        sys.executable,
+        "pipeline.py",
+        "--input-json",
+        str(scraper_json),
+        "--output-dir",
+        str(args.pipeline_output_dir),
+        "--limit",
+        str(args.limit),
+        "--find-contacts",
+        "--contact-workers",
+        str(args.contact_workers),
+        "--pdf-pages",
+        str(args.pdf_pages),
+        "--resolve-contacts-with-gpt",
+        "--analyze-papers",
+        "--analysis-limit",
+        str(args.max_results),
+        "--generate-emails",
+    ]
+    if not args.skip_education:
+        pipeline_cmd.append("--enrich-education")
+    run(pipeline_cmd)
 
     pipeline_csv = latest_pipeline_csv(args.pipeline_output_dir)
     completed_csv = args.pipeline_output_dir / f"{pipeline_csv.stem}_completed.csv"

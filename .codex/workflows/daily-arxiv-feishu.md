@@ -1,4 +1,4 @@
-# Daily arXiv Feishu Outreach Workflow
+﻿# Daily arXiv Feishu Outreach Workflow
 
 Use this workflow when the user asks to create the daily arXiv outreach mapping table in Feishu.
 
@@ -27,7 +27,7 @@ python .\run_arxiv_feishu_workflow.py --submitted-date 2026-07-19 --table-name 7
 
 1. Resolves the Feishu wiki URL to the underlying bitable token.
 2. Scrapes arXiv papers for `submitted_date` using `scrape_arxiv_recent.py`.
-3. Runs `pipeline.py` with paper analysis, contact finding, GPT contact resolution, and email generation.
+3. Runs `pipeline.py` with paper analysis, contact finding, GPT contact resolution, conservative public education lookup, and email generation.
 4. Replaces missing reliable emails with `未找到可靠公开邮箱（已查 Semantic Scholar + PDF 前5页）`.
 5. Creates a new Feishu table with the full outreach schema.
 6. Dry-runs record creation.
@@ -49,6 +49,8 @@ Before reporting success, confirm from the script output or read-back JSON:
   - `关键词`
   - `联系方式类型`
   - `联系方式`
+  - `学历层次`
+  - `学历依据`
   - `候选分数`
   - `候选理由`
   - `信息状态`
@@ -56,7 +58,7 @@ Before reporting success, confirm from the script output or read-back JSON:
   - `邮件主题`
   - `邮件正文`
   - `是否发送邮件`
-- Report real email count and not-found email count.
+- Report real email count, not-found email count, and education field completion count.
 
 ## User-Facing Summary
 
@@ -67,11 +69,11 @@ After completion, tell the user:
 - Completed CSV path.
 - Actual record count.
 - Key field completion counts.
-- Real email count and not-found email count.
+- Real email count, not-found email count, and education field completion count.
 
 ## Failure Handling
 
 - If network or LLM calls fail with a transient connection error, retry once with lower contact concurrency, for example `--contact-workers 3`.
 - If Feishu URL parsing fails, inspect the URL with `lark-cli drive +inspect`.
 - If the script runs without `--execute`, it is a dry-run only and will not create the Feishu table.
-- Never fabricate emails. If no reliable public email is found, keep the not-found placeholder.
+- Never fabricate emails or education. If no reliable public email is found, keep the not-found placeholder; if no reliable public education source is found, keep `未找到可靠公开信息`.

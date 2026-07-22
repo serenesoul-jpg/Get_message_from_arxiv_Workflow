@@ -1,4 +1,4 @@
-# arXiv Scholar Outreach Workflow
+﻿# arXiv Scholar Outreach Workflow
 
 一个从 arXiv 抓取近期论文、筛选候选学者、补全联系方式、生成外联邮件，并同步到飞书多维表格的自动化工作流。
 
@@ -6,7 +6,7 @@
 
 1. 抓取指定日期的 arXiv 论文。
 2. 基于名字启发式筛出疑似中文姓名作者。
-3. 尝试补全机构、邮箱和论文信息。
+3. 尝试补全机构、邮箱、公开学历层次和论文信息。
 4. 生成个性化冷邮件草稿。
 5. 写入飞书表格，供人工复核。
 
@@ -21,7 +21,7 @@ python .\run_arxiv_feishu_workflow.py `
   --execute
 ```
 
-去掉 `--execute` 就是 dry run。
+去掉 `--execute` 就是 dry run。默认会补充公开学历层次；如需加速或临时跳过，可加 `--skip-education`。
 
 如果只想看每日模板，见 [WORKFLOW.md](WORKFLOW.md)。
 
@@ -69,6 +69,7 @@ python .\pipeline.py --input-dir outputs --find-contacts --analyze-papers --gene
 - `--resolve-contacts-with-gpt`：用 GPT 辅助把邮箱对应到作者。
 - `--analyze-papers`：补研究方向标签和关键词。
 - `--generate-emails`：生成邮件主题和正文。
+- `--enrich-education`：搜索公开主页/学校页，并保守填写 `学历层次`、`学历依据`。
 - `--limit N`：限制候选数量。
 - `--analysis-limit N` / `--email-limit N`：限制分析和写信数量。
 

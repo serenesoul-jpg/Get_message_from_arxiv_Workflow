@@ -1,4 +1,4 @@
-# Daily arXiv Feishu Workflow
+﻿# Daily arXiv Feishu Workflow
 
 Daily command template:
 
@@ -12,6 +12,7 @@ You only need to change:
 - `--table-name`: the new Feishu table name.
 - `--limit`: how many candidate records to write.
 - `--feishu-url`: the target Feishu wiki/base link.
+- 默认补充 `学历层次` 和 `学历依据`；如需跳过，命令额外加 `--skip-education`。
 
 Codex prompt template:
 

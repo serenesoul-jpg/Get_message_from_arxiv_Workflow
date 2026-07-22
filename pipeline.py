@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """Run the semi-automated arXiv outreach workflow.
 
 This entry point starts from scraper JSON output. It creates a candidate author
@@ -15,6 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+from author_education import enrich_candidate_education
 from author_enrichment import enrich_candidates
 from author_screening import build_author_candidates
 from contact_finder import enrich_contacts_fast
@@ -34,6 +35,8 @@ CANDIDATE_FIELDNAMES = [
     "关键词",
     "联系方式类型",
     "联系方式",
+    "学历层次",
+    "学历依据",
     "候选分数",
     "候选理由",
     "信息状态",
@@ -157,6 +160,17 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Call the DeepSeek-compatible model API to fill 邮件主题 and 邮件正文.",
     )
     parser.add_argument("--email-limit", type=int, help="Maximum email drafts to generate in this run.")
+    parser.add_argument(
+        "--enrich-education",
+        action="store_true",
+        help="Search public profiles and use GPT to fill 学历层次 and 学历依据 conservatively.",
+    )
+    parser.add_argument(
+        "--education-search-results",
+        type=int,
+        default=6,
+        help="Maximum public search results to inspect per candidate. Default: 6.",
+    )
     return parser
 
 
@@ -187,6 +201,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.limit is not None:
         candidates = candidates[: args.limit]
 
+    if args.enrich_education:
+        try:
+            enrich_candidate_education(
+                candidates,
+                build_gpt_client(),
+                max_results=args.education_search_results,
+            )
+        except RuntimeError as exc:
+            print(f"Education enrichment failed: {exc}", file=sys.stderr)
+            return 2
+
     if args.generate_emails:
         try:
             apply_email_generation(candidates, args.email_limit)
@@ -211,4 +236,3 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-
