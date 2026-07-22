@@ -63,5 +63,14 @@
     "model": "gpt-5.5",
     "permission_mode": "default",
     "source": "resume"
+  },
+  {
+    "session_id": "019f87e4-1634-7761-9695-59b6de27a3b5",
+    "transcript_path": "C:\\Users\\liuch\\.codex\\sessions\\2026\\07\\22\\rollout-2026-07-22T11-35-00-019f87e4-1634-7761-9695-59b6de27a3b5.jsonl",
+    "cwd": "D:\\Users\\liuch\\Desktop\\code\\Get_message_from_arxiv_Workflow",
+    "hook_event_name": "SessionStart",
+    "model": "gpt-5.5",
+    "permission_mode": "default",
+    "source": "startup"
   }
 ]

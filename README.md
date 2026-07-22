@@ -1,162 +1,154 @@
 # arXiv Scholar Outreach Workflow
 
-End-to-end pipeline that scrapes recent arXiv papers, identifies likely Chinese-heritage scholars, enriches their contact info, drafts personalized cold emails, and syncs everything into Feishu Base for team review.
+一个从 arXiv 抓取近期论文、筛选候选学者、补全联系方式、生成外联邮件，并同步到飞书多维表格的自动化工作流。
 
-## Quick Start
+## 这套流程做什么
 
-``powershell
-# One-command daily workflow (scrape -> pipeline -> Feishu)
-python run_arxiv_feishu_workflow.py 
-  --submitted-date 2026-07-19 
-  --table-name "7.19mapping" 
-  --limit 40 
-  --feishu-url "https://eturetech.feishu.cn/wiki/..." 
+1. 抓取指定日期的 arXiv 论文。
+2. 基于名字启发式筛出疑似中文姓名作者。
+3. 尝试补全机构、邮箱和论文信息。
+4. 生成个性化冷邮件草稿。
+5. 写入飞书表格，供人工复核。
+
+## 快速开始
+
+```powershell
+python .\run_arxiv_feishu_workflow.py `
+  --submitted-date 2026-07-19 `
+  --table-name "7.19mapping" `
+  --limit 40 `
+  --feishu-url "https://eturetech.feishu.cn/wiki/..." `
   --execute
-``
+```
 
-Remove --execute for a dry run. See [WORKFLOW.md](WORKFLOW.md) for the full daily-template and Codex prompt.
+去掉 `--execute` 就是 dry run。
 
-## Pipeline Stages
+如果只想看每日模板，见 [WORKFLOW.md](WORKFLOW.md)。
 
-### 1. Scrape arXiv Papers
+## 常用脚本
 
-`powershell
-python scrape_arxiv_recent.py --source oai --submitted-date 2026-07-15 --category cs.AI
-`
+### 1. 抓取 arXiv
 
-| Source | Flag | When to use |
-|--------|------|-------------|
-| **OAI-PMH** | --source oai | Bulk harvesting, full abstracts, no rate-limit (recommended) |
-| API | --source api | Quick tests, small batches |
-| HTML | --source html | Legacy, no abstracts |
+```powershell
+python .\scrape_arxiv_recent.py --source oai --submitted-date 2026-07-15 --category cs.AI
+```
 
-Key flags: --max-results, --oai-window-days, --date (override output folder), --category cs.LG.
+常用参数：
 
-Output goes to outputs/<category>/<date>/ as three files per run:
+- `--source oai`：推荐，OAI-PMH，摘要更完整。
+- `--source api`：适合小批量快速测试。
+- `--source html`：兼容旧列表页解析。
+- `--submitted-date YYYY-MM-DD`：按提交日期筛选。
+- `--category cs.AI`：可换成 `cs.LG`、`cs.CL`、`cs.CV` 等。
 
-- rxiv_cs_ai_recent_papers_YYYYMMDD_HHMMSS.csv — paper rows
-- rxiv_cs_ai_recent_authors_YYYYMMDD_HHMMSS.csv — author rows
-- rxiv_cs_ai_recent_YYYYMMDD_HHMMSS.json — full JSON
+输出默认写到 `outputs/<date>/`，包含：
 
-### 2. Clean Author Candidates
+- `arxiv_cs_ai_recent_papers_*.csv`
+- `arxiv_cs_ai_recent_authors_*.csv`
+- `arxiv_cs_ai_recent_*.json`
 
-`powershell
-python clean_likely_chinese_authors.py --date 2026-07-15
-`
 
-Filters author rows where likely_chinese_name=True into outputs/cleaned/<date>/.
 
-### 3. Pipeline — Screen, Enrich, Analyze, Draft
+### 2. 清洗候选作者
 
-`powershell
-python pipeline.py --input-dir outputs --find-contacts --analyze-papers --generate-emails
-`
+```powershell
+python .\clean_likely_chinese_authors.py --date 2026-07-15
+```
 
-| Step | Flag | What it does |
-|------|------|--------------|
-| Screen | (default) | Score and filter likely Chinese-name candidates |
-| Contact enrichment | --find-contacts | Semantic Scholar API + PDF first-page extraction |
-| GPT contact resolve | --resolve-contacts-with-gpt | One GPT call per paper to map emails to authors |
-| Paper analysis | --analyze-papers | Fill research-direction tags and keywords via GPT |
-| Email drafting | --generate-emails | Generate personalized cold-email drafts via DeepSeek |
+作用：保留 `likely_chinese_name=True` 的作者候选，输出到清洗后的目录。
 
-Contact tuning: --contact-workers 6, --pdf-pages 2, --no-pdf, --no-semantic-scholar.
+### 3. 跑筛选、补全、分析、写邮件
 
-Results go to pipeline_outputs/outreach/ as CSV + JSON pairs.
+```powershell
+python .\pipeline.py --input-dir outputs --find-contacts --analyze-papers --generate-emails
+```
 
-### 4. Sync to Feishu Base
+常用开关：
 
-`powershell
-# Create new records
-python feishu_sync.py --input-csv pipeline.csv --base-token TOKEN --table-id ID --execute
+- `--find-contacts`：查公开邮箱和机构信息。
+- `--resolve-contacts-with-gpt`：用 GPT 辅助把邮箱对应到作者。
+- `--analyze-papers`：补研究方向标签和关键词。
+- `--generate-emails`：生成邮件主题和正文。
+- `--limit N`：限制候选数量。
+- `--analysis-limit N` / `--email-limit N`：限制分析和写信数量。
 
-# Update existing records
-python update_feishu_records_from_csv.py --input-csv pipeline.csv --base-token TOKEN --table-id ID --execute
-`
+结果写到 `pipeline_outputs/`。
 
-Omit --execute for a dry run.
+### 4. 同步到飞书
 
-## Project Structure
+创建新表：
 
-`
+```powershell
+python .\feishu_sync.py --input-csv pipeline.csv --base-token TOKEN --table-id ID --execute
+```
+
+更新已有记录：
+
+```powershell
+python .\update_feishu_records_from_csv.py --input-csv pipeline.csv --base-token TOKEN --table-id ID --execute
+```
+
+默认都是 dry run，只有加 `--execute` 才会真正写入。
+
+## 项目结构
+
+```text
 .
-├── scrape_arxiv_recent.py       # Step 1: arXiv scraper (API / OAI-PMH / HTML)
-├── clean_likely_chinese_authors.py  # Step 2: filter flagged authors
-├── pipeline.py                  # Step 3: screen → enrich → analyze → draft
-├── feishu_sync.py               # Step 4a: create Feishu records
-├── update_feishu_records_from_csv.py  # Step 4b: update Feishu records
-├── run_arxiv_feishu_workflow.py # One-command runner for all steps
-│
-├── author_screening.py          # Candidate scoring logic
-├── contact_finder.py            # API + PDF contact enrichment
-├── author_enrichment.py         # Basic author contact helpers
-├── email_generator.py           # Cold email drafting via LLM
-├── paper_analysis.py            # LLM-assisted paper tagging
-├── llm_client.py                # OpenAI-compatible Chat Completions client
-├── models.py                    # Shared data structures
-│
+├── scrape_arxiv_recent.py
+├── clean_likely_chinese_authors.py
+├── pipeline.py
+├── feishu_sync.py
+├── update_feishu_records_from_csv.py
+├── run_arxiv_feishu_workflow.py
+├── author_screening.py
+├── author_enrichment.py
+├── contact_finder.py
+├── email_generator.py
+├── paper_analysis.py
+├── llm_client.py
+├── models.py
 ├── prompts/
-│   └── cold_email_prompt.md     # Editable email-draft prompt
-│
-├── outputs/                     # Scraper output (git-ignored)
-│   ├── cs_ai/                   # cs.AI papers, dated subdirs
-│   ├── cs_cl/                   # cs.CL papers
-│   ├── cs_cv/                   # cs.CV papers
-│   ├── cs_lg/                   # cs.LG papers
-│   ├── cleaned/                 # Filtered author candidates
-│   ├── probes/                  # Debug / probe runs
-│   │   ├── date/
-│   │   ├── html/
-│   │   └── oai/
-│   └── test/                    # Test runs
-│
-├── pipeline_outputs/            # Pipeline results (git-ignored)
-│   ├── outreach/                # Candidate CSV + JSON
-│   ├── feishu/                  # Feishu mapping & payload files
-│   └── feishu_record_updates/   # Per-record update payloads
-│
-├── cache/                       # Downloaded PDFs, debug (git-ignored)
-├── logs/                        # Runtime logs (git-ignored)
-│
-├── .env.example                 # Environment variable template
-├── .gitignore
-├── WORKFLOW.md                  # Daily-run template & Codex prompt
-└── README.md
-`
+│   └── cold_email_prompt.md
+├── outputs/
+├── pipeline_outputs/
+├── cache/
+├── logs/
+├── .env.example
+└── WORKFLOW.md
+```
 
-## Environment Setup
 
-Copy .env.example to .env and fill in real values:
 
-`ini
-OPENAI_PROXY_BASE_URL=https://openai-proxy.miracleplus.com
+## 环境变量
 
-# Paper understanding / extraction model
-GPT_API_KEY=...
-GPT_MODEL=...
+先复制 `.env.example` 到 `.env`，再填写真实值：
 
-# Cold email drafting model
-DEEPSEEK_API_KEY=...
+```ini
+OPENAI_PROXY_BASE_URL=https://XX.com
+
+GPT_API_KEY=replace-with-your-gpt-key
+GPT_MODEL=replace-with-your-gpt-model
+
+DEEPSEEK_API_KEY=replace-with-your-deepseek-key
 DEEPSEEK_MODEL=deepseek-v4-flash
 
-# Optional — Semantic Scholar works without a key at lower rate limits
 SEMANTIC_SCHOLAR_API_KEY=
 OPENALEX_API_KEY=
-`
+```
 
-Never commit .env.
+不要提交 `.env`。
 
-## Privacy & .gitignore
+## 隐私说明
 
-The following directories are excluded from Git because they contain personal data (scholar emails, email drafts, contact details):
+以下目录包含抓取数据、邮箱、邮件草稿或调试内容，已在 `.gitignore` 中排除：
 
-- outputs/ — scraped papers and author info
-- pipeline_outputs/ — outreach candidates with emails and drafts
-- cache/ — downloaded PDFs and extracted contact text
-- logs/ — runtime logs
+- `outputs/`
+- `pipeline_outputs/`
+- `cache/`
+- `logs/`
 
-Only code, prompts, and documentation are tracked in the repository.
+仓库只保留代码、提示词和文档。
 
-## A Note on "Likely Chinese Name"
+## 关于“疑似中文姓名”
 
-The likely_chinese_name flag uses romanized-name heuristics (common Chinese family names, pinyin-like tokens). It produces a **candidate list for manual review**, not a definitive ethnicity, nationality, or identity judgment.
+`likely_chinese_name` 只是基于罗马化姓名的启发式候选标记，不代表民族、国籍或身份判断。它只用于人工复核前的初筛。
