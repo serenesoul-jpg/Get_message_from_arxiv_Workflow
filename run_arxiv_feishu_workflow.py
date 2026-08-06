@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """One-command arXiv outreach workflow for Feishu Base.
 
 This script orchestrates the existing scraper, enrichment pipeline, and Feishu
@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -62,8 +63,19 @@ FIELD_DEFINITIONS = [
 ]
 
 
+def find_on_path(filename: str) -> str | None:
+    found = shutil.which(filename)
+    if found:
+        return found
+    for directory in os.environ.get("PATH", "").split(os.pathsep):
+        candidate = Path(directory) / filename
+        if candidate.exists():
+            return str(candidate)
+    return None
+
+
 def build_lark_cli_command(args: list[str]) -> list[str]:
-    executable = shutil.which("lark-cli.ps1") or shutil.which("lark-cli.cmd") or shutil.which("lark-cli")
+    executable = find_on_path("lark-cli.ps1") or find_on_path("lark-cli.cmd") or find_on_path("lark-cli")
     if not executable:
         raise FileNotFoundError("lark-cli was not found on PATH.")
     if executable.lower().endswith(".ps1"):
@@ -148,7 +160,9 @@ def fill_contact_placeholders(input_csv: Path, output_csv: Path) -> dict[str, in
 
 
 def create_feishu_table(base_token: str, table_name: str, execute: bool) -> str:
-    fields_json = json.dumps(FIELD_DEFINITIONS, ensure_ascii=False)
+    fields_path = Path("pipeline_outputs") / f"feishu_{table_name}_fields.json"
+    fields_path.parent.mkdir(parents=True, exist_ok=True)
+    fields_path.write_text(json.dumps(FIELD_DEFINITIONS, ensure_ascii=False), encoding="utf-8")
     command = [
         "base",
         "+table-create",
@@ -157,7 +171,7 @@ def create_feishu_table(base_token: str, table_name: str, execute: bool) -> str:
         "--name",
         table_name,
         "--fields",
-        fields_json,
+        f"@{fields_path.as_posix()}",
         "--format",
         "json",
     ]
@@ -226,6 +240,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output-dir", type=Path, default=Path("outputs"))
     parser.add_argument("--pipeline-output-dir", type=Path, default=Path("pipeline_outputs"))
     parser.add_argument("--contact-workers", type=int, default=4)
+    parser.add_argument("--analysis-workers", type=int, default=4)
+    parser.add_argument("--email-workers", type=int, default=4)
+    parser.add_argument("--education-workers", type=int, default=4)
     parser.add_argument("--pdf-pages", type=int, default=5)
     parser.add_argument("--skip-scrape", action="store_true", help="Use latest local JSON for --submitted-date.")
     parser.add_argument(
@@ -279,10 +296,14 @@ def main() -> int:
         "--analyze-papers",
         "--analysis-limit",
         str(args.max_results),
+        "--analysis-workers",
+        str(args.analysis_workers),
         "--generate-emails",
+        "--email-workers",
+        str(args.email_workers),
     ]
     if not args.skip_education:
-        pipeline_cmd.append("--enrich-education")
+        pipeline_cmd.extend(["--enrich-education", "--education-workers", str(args.education_workers)])
     run(pipeline_cmd)
 
     pipeline_csv = latest_pipeline_csv(args.pipeline_output_dir)
@@ -316,3 +337,5 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+

@@ -429,7 +429,7 @@ def resolve_contacts_with_llm(
     author_names: list[str],
     client: ChatCompletionClient,
 ) -> None:
-    if not evidence.pdf_text and not evidence.emails and not evidence.institution_lines:
+    if not evidence.emails and not evidence.institution_lines and not evidence.author_affiliations and not evidence.author_urls:
         return
 
     payload = {
@@ -472,6 +472,7 @@ def resolve_contacts_with_llm(
             evidence.errors.append(f"LLM suggested unsafe email mapping skipped: {name} -> {email}")
     if "gpt_contact_resolution" not in evidence.sources:
         evidence.sources.append("gpt_contact_resolution")
+
 
 
 

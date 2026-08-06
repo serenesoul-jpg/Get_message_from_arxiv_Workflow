@@ -9,6 +9,7 @@ import json
 import re
 import ssl
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import asdict, dataclass
 from html.parser import HTMLParser
 from pathlib import Path
@@ -364,7 +365,18 @@ def enrich_candidate_education(
     client: ChatCompletionClient,
     cache_dir: Path = Path("cache/author_education"),
     max_results: int = 6,
+    max_workers: int = 4,
 ) -> None:
     search_client = EducationSearchClient()
-    for candidate in candidates:
-        apply_cached_or_enrich(candidate, client, search_client, cache_dir, max_results)
+    if max_workers <= 1:
+        for candidate in candidates:
+            apply_cached_or_enrich(candidate, client, search_client, cache_dir, max_results)
+        return
+
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        futures = [
+            executor.submit(apply_cached_or_enrich, candidate, client, search_client, cache_dir, max_results)
+            for candidate in candidates
+        ]
+        for future in as_completed(futures):
+            future.result()

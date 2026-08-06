@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """Run the semi-automated arXiv outreach workflow.
 
 This entry point starts from scraper JSON output. It creates a candidate author
@@ -11,6 +11,7 @@ import argparse
 import csv
 import json
 import sys
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -72,27 +73,49 @@ def write_candidates_json(path: Path, candidates: list[AuthorCandidate]) -> None
     path.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
-def apply_paper_analysis(papers: list[PaperRecord], limit: int | None) -> None:
+def apply_paper_analysis(papers: list[PaperRecord], limit: int | None, max_workers: int = 4) -> None:
     client = build_gpt_client()
-    analyzed = 0
-    for paper in papers:
-        if limit is not None and analyzed >= limit:
-            break
-        analyze_paper(paper, client)
-        analyzed += 1
+    selected = papers[:limit] if limit is not None else list(papers)
+    if max_workers <= 1:
+        for paper in selected:
+            analyze_paper(paper, client)
+        return
+
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        futures = [executor.submit(analyze_paper, paper, client) for paper in selected]
+        for future in as_completed(futures):
+            future.result()
 
 
-def apply_email_generation(candidates: list[AuthorCandidate], limit: int | None) -> None:
+def apply_email_generation(candidates: list[AuthorCandidate], limit: int | None, max_workers: int = 4) -> None:
     client = build_deepseek_client()
-    generated = 0
-    for candidate in candidates:
-        if limit is not None and generated >= limit:
-            break
-        draft = generate_email(candidate, client)
+    selected = candidates[:limit] if limit is not None else list(candidates)
+
+    def generate_for_candidate(candidate: AuthorCandidate) -> None:
+        try:
+            draft = generate_email(candidate, client)
+        except RuntimeError as exc:
+            candidate.candidate_reason = f"{candidate.candidate_reason} Email generation failed: {exc}".strip()
+            return
         candidate.email_subject = draft.subject
         candidate.email_body = draft.body
-        generated += 1
 
+    if max_workers <= 1:
+        for candidate in selected:
+            generate_for_candidate(candidate)
+        return
+
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        futures = [executor.submit(generate_for_candidate, candidate) for candidate in selected]
+        for future in as_completed(futures):
+            future.result()
+
+
+def unique_candidate_papers(candidates: list[AuthorCandidate]) -> list[PaperRecord]:
+    papers_by_id: dict[str, PaperRecord] = {}
+    for candidate in candidates:
+        papers_by_id.setdefault(candidate.paper.arxiv_id, candidate.paper)
+    return list(papers_by_id.values())
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -154,12 +177,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Call the GPT-compatible model API to fill 研究方向标签 and 关键词.",
     )
     parser.add_argument("--analysis-limit", type=int, help="Maximum papers to analyze in this run.")
+    parser.add_argument("--analysis-workers", type=int, default=4, help="Concurrent paper analysis calls. Default: 4.")
     parser.add_argument(
         "--generate-emails",
         action="store_true",
         help="Call the DeepSeek-compatible model API to fill 邮件主题 and 邮件正文.",
     )
     parser.add_argument("--email-limit", type=int, help="Maximum email drafts to generate in this run.")
+    parser.add_argument("--email-workers", type=int, default=4, help="Concurrent email generation calls. Default: 4.")
     parser.add_argument(
         "--enrich-education",
         action="store_true",
@@ -171,6 +196,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=6,
         help="Maximum public search results to inspect per candidate. Default: 6.",
     )
+    parser.add_argument(
+        "--education-workers",
+        type=int,
+        default=4,
+        help="Concurrent public education lookups. Default: 4.",
+    )
     return parser
 
 
@@ -179,15 +210,18 @@ def main(argv: list[str] | None = None) -> int:
     input_json = args.input_json or find_latest_scraper_json(args.input_dir)
 
     papers = load_papers(input_json)
+    candidates = build_author_candidates(papers, threshold=args.threshold)
+    enrich_candidates(candidates)
+    if args.limit is not None:
+        candidates = candidates[: args.limit]
+
     if args.analyze_papers:
         try:
-            apply_paper_analysis(papers, args.analysis_limit)
+            apply_paper_analysis(unique_candidate_papers(candidates), args.analysis_limit, max_workers=args.analysis_workers)
         except RuntimeError as exc:
             print(f"Paper analysis failed: {exc}", file=sys.stderr)
             return 2
 
-    candidates = build_author_candidates(papers, threshold=args.threshold)
-    enrich_candidates(candidates)
     if args.find_contacts:
         enrich_contacts_fast(
             candidates,
@@ -198,8 +232,6 @@ def main(argv: list[str] | None = None) -> int:
             resolve_with_gpt=args.resolve_contacts_with_gpt,
             gpt_client=build_gpt_client() if args.resolve_contacts_with_gpt else None,
         )
-    if args.limit is not None:
-        candidates = candidates[: args.limit]
 
     if args.enrich_education:
         try:
@@ -207,6 +239,7 @@ def main(argv: list[str] | None = None) -> int:
                 candidates,
                 build_gpt_client(),
                 max_results=args.education_search_results,
+                max_workers=args.education_workers,
             )
         except RuntimeError as exc:
             print(f"Education enrichment failed: {exc}", file=sys.stderr)
@@ -214,7 +247,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.generate_emails:
         try:
-            apply_email_generation(candidates, args.email_limit)
+            apply_email_generation(candidates, args.email_limit, max_workers=args.email_workers)
         except RuntimeError as exc:
             print(f"Email generation failed: {exc}", file=sys.stderr)
             return 2
@@ -236,3 +269,7 @@ def main(argv: list[str] | None = None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+
+

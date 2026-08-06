@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """Feishu Base write-back helper for pipeline CSV files.
 
 By default this script runs lark-cli with --dry-run. Pass --execute to actually
@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -72,8 +73,19 @@ def chunked(rows: list[list[Any]], size: int) -> list[list[list[Any]]]:
     return [rows[index : index + size] for index in range(0, len(rows), size)]
 
 
+def find_on_path(filename: str) -> str | None:
+    found = shutil.which(filename)
+    if found:
+        return found
+    for directory in os.environ.get("PATH", "").split(os.pathsep):
+        candidate = Path(directory) / filename
+        if candidate.exists():
+            return str(candidate)
+    return None
+
+
 def build_lark_cli_command(args: list[str]) -> list[str]:
-    executable = shutil.which("lark-cli.ps1") or shutil.which("lark-cli.cmd") or shutil.which("lark-cli")
+    executable = find_on_path("lark-cli.ps1") or find_on_path("lark-cli.cmd") or find_on_path("lark-cli")
     if not executable:
         raise FileNotFoundError("lark-cli was not found on PATH.")
     if executable.lower().endswith(".ps1"):

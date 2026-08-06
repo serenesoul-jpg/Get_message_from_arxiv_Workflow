@@ -12,6 +12,7 @@ import os
 import ssl
 import time
 from dataclasses import dataclass
+from http.client import RemoteDisconnected
 from pathlib import Path
 from typing import Any
 from urllib.error import HTTPError, URLError
@@ -112,10 +113,11 @@ class ChatCompletionClient:
                     last_error = exc
                 if attempt < self.config.retries:
                     time.sleep(self.config.sleep_seconds)
-            except (URLError, TimeoutError, KeyError, json.JSONDecodeError) as exc:
+            except (URLError, TimeoutError, RemoteDisconnected, ConnectionResetError, ssl.SSLError, KeyError, json.JSONDecodeError) as exc:
                 last_error = exc
                 if attempt < self.config.retries:
                     time.sleep(self.config.sleep_seconds)
 
         raise RuntimeError(f"Chat completion request failed: {last_error}") from last_error
+
 
