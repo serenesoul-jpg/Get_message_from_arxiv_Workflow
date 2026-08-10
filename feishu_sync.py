@@ -85,12 +85,20 @@ def find_on_path(filename: str) -> str | None:
 
 
 def build_lark_cli_command(args: list[str]) -> list[str]:
-    executable = find_on_path("lark-cli.ps1") or find_on_path("lark-cli.cmd") or find_on_path("lark-cli")
+    executable = find_on_path("lark-cli") or find_on_path("lark-cli.cmd") or find_on_path("lark-cli.ps1")
     if not executable:
         raise FileNotFoundError("lark-cli was not found on PATH.")
     if executable.lower().endswith(".ps1"):
-        return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", executable, *args]
+        shell = find_on_path("pwsh.exe") or find_on_path("pwsh") or "powershell"
+        return [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", executable, *args]
     return [executable, *args]
+
+
+def build_lark_cli_json_file_command(args: list[str], *, json_flag: str, json_path: Path) -> list[str]:
+    # Use the lark-cli file reference form instead of inlining the JSON payload
+    # into a PowerShell command line. This avoids Windows command-length limits
+    # for large batch payloads.
+    return build_lark_cli_command([*args, json_flag, f"@{json_path.as_posix()}"])
 
 
 def sync_csv_to_feishu(
@@ -99,29 +107,26 @@ def sync_csv_to_feishu(
     table_id: str,
     fields: list[str],
     execute: bool,
-    batch_size: int = 200,
+    batch_size: int = 5,
 ) -> None:
     rows = load_rows(input_csv, fields)
     for batch_index, batch in enumerate(chunked(rows, batch_size), start=1):
         payload = json.dumps({"fields": fields, "rows": batch}, ensure_ascii=False)
         payload_path = input_csv.parent / f"feishu_batch_create_payload_{batch_index}.json"
         payload_path.write_text(payload, encoding="utf-8")
-        command = build_lark_cli_command(
-            [
-                "base",
-                "+record-batch-create",
-                "--base-token",
-                base_token,
-                "--table-id",
-                table_id,
-                "--json",
-                f"@{payload_path.as_posix()}",
-                "--format",
-                "json",
-            ]
-        )
+        args = [
+            "base",
+            "+record-batch-create",
+            "--base-token",
+            base_token,
+            "--table-id",
+            table_id,
+            "--format",
+            "json",
+        ]
         if not execute:
-            command.append("--dry-run")
+            args.append("--dry-run")
+        command = build_lark_cli_json_file_command(args, json_flag="--json", json_path=payload_path)
         subprocess.run(command, check=True)
 
 
@@ -136,7 +141,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         dest="fields",
         help="Field to write, in order. Repeat to override the default field list.",
     )
-    parser.add_argument("--batch-size", type=int, default=200)
+    parser.add_argument("--batch-size", type=int, default=5)
     parser.add_argument("--execute", action="store_true", help="Actually create records. Default is dry-run.")
     return parser
 

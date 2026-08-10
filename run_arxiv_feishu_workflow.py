@@ -75,11 +75,12 @@ def find_on_path(filename: str) -> str | None:
 
 
 def build_lark_cli_command(args: list[str]) -> list[str]:
-    executable = find_on_path("lark-cli.ps1") or find_on_path("lark-cli.cmd") or find_on_path("lark-cli")
+    executable = find_on_path("lark-cli") or find_on_path("lark-cli.cmd") or find_on_path("lark-cli.ps1")
     if not executable:
         raise FileNotFoundError("lark-cli was not found on PATH.")
     if executable.lower().endswith(".ps1"):
-        return ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", executable, *args]
+        shell = find_on_path("pwsh.exe") or find_on_path("pwsh") or "powershell"
+        return [shell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", executable, *args]
     return [executable, *args]
 
 
@@ -102,6 +103,16 @@ def run_lark(args: list[str], *, capture_json: bool = True) -> dict[str, Any] | 
     return run(build_lark_cli_command(args), capture_json=capture_json)
 
 
+def run_lark_with_json_file(
+    args: list[str],
+    *,
+    json_flag: str,
+    json_path: Path,
+    capture_json: bool = True,
+) -> dict[str, Any] | None:
+    return run(build_lark_cli_command([*args, json_flag, f"@{json_path.as_posix()}"]), capture_json=capture_json)
+
+
 def validate_date(value: str) -> str:
     return datetime.strptime(value, "%Y-%m-%d").strftime("%Y-%m-%d")
 
@@ -111,11 +122,10 @@ def resolve_base_token(feishu_url: str | None, base_token: str | None) -> str:
         return base_token
     if not feishu_url:
         raise ValueError("Either --feishu-url or --base-token is required.")
-    inspected = run_lark(["drive", "+inspect", "--url", feishu_url, "--format", "json"], capture_json=True)
-    token = str((inspected or {}).get("data", {}).get("token", "")).strip()
-    doc_type = str((inspected or {}).get("data", {}).get("type", "")).strip()
-    if not token or doc_type != "bitable":
-        raise RuntimeError(f"Feishu URL did not resolve to a bitable token: type={doc_type!r}, token={token!r}")
+    inspected = run_lark(["base", "+url-resolve", "--url", feishu_url, "--as", "user", "--format", "json"], capture_json=True)
+    token = str((inspected or {}).get("data", {}).get("base_token", "")).strip()
+    if not token:
+        raise RuntimeError("Feishu URL did not resolve to a bitable base_token.")
     return token
 
 
@@ -170,16 +180,14 @@ def create_feishu_table(base_token: str, table_name: str, execute: bool) -> str:
         base_token,
         "--name",
         table_name,
-        "--fields",
-        f"@{fields_path.as_posix()}",
         "--format",
         "json",
     ]
-    run_lark([*command, "--dry-run"], capture_json=True)
+    run_lark_with_json_file([*command, "--dry-run"], json_flag="--fields", json_path=fields_path, capture_json=True)
     if not execute:
         print("Dry-run only: table was not created. Add --execute to write to Feishu.")
         return ""
-    created = run_lark(command, capture_json=True)
+    created = run_lark_with_json_file(command, json_flag="--fields", json_path=fields_path, capture_json=True)
     table = (created or {}).get("data", {}).get("table", {})
     table_id = str(table.get("id", "")).strip()
     if not table_id:
@@ -337,5 +345,3 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
-
-
