@@ -3,7 +3,7 @@
 Daily command template:
 
 ```powershell
-python .\run_arxiv_feishu_workflow.py --submitted-date 2026-07-19 --table-name 7.19mapping --limit 40 --feishu-url "https://eturetech.feishu.cn/wiki/..." --execute
+python .\run_arxiv_feishu_workflow.py --submitted-date 2026-07-19 --table-name 7.19mapping --limit 40 --feishu-url "https://eturetech.feishu.cn/wiki/..."
 ```
 
 You only need to change:
@@ -13,6 +13,7 @@ You only need to change:
 - `--limit`: how many candidate records to write.
 - `--feishu-url`: the target Feishu wiki/base link.
 - 默认补充 `学历层次` 和 `学历依据`；如需跳过，命令额外加 `--skip-education`。
+- 不加 `--execute` 只生成本地 JSON/CSV，不会写入飞书。
 
 Codex prompt template:
 

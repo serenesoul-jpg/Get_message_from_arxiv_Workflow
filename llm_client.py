@@ -63,7 +63,10 @@ class ChatModelConfig:
             raise RuntimeError(f"Missing required environment variable: {key_env}")
         if not model:
             raise RuntimeError(f"Missing required environment variable: {model_env}")
-        return cls(api_key=api_key, model=model, base_url=base_url)
+        retries = int(os.environ.get("OPENAI_PROXY_RETRIES", "2"))
+        sleep_seconds = float(os.environ.get("OPENAI_PROXY_RETRY_SLEEP_SECONDS", "1.5"))
+        timeout = int(os.environ.get("OPENAI_PROXY_TIMEOUT_SECONDS", "60"))
+        return cls(api_key=api_key, model=model, base_url=base_url, timeout=timeout, retries=retries, sleep_seconds=sleep_seconds)
 
 
 class ChatCompletionClient:

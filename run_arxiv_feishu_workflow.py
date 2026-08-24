@@ -21,7 +21,6 @@ from typing import Any
 from feishu_sync import DEFAULT_FIELDS, sync_csv_to_feishu
 
 
-CONTACT_PLACEHOLDER = "未找到可靠公开邮箱（已查 Semantic Scholar + PDF 前5页）"
 BASE_TOKEN = "I6GUb2eT4aRPHrsYxqzcl7r3npf"
 
 
@@ -75,7 +74,17 @@ def find_on_path(filename: str) -> str | None:
 
 
 def build_lark_cli_command(args: list[str]) -> list[str]:
-    executable = find_on_path("lark-cli") or find_on_path("lark-cli.cmd") or find_on_path("lark-cli.ps1")
+    exe_candidates = [
+        Path(os.environ.get("APPDATA", "")) / "npm" / "node_modules" / "@larksuite" / "cli" / "bin" / "lark-cli.exe",
+        Path(os.environ.get("APPDATA", "")) / "npm" / "lark-cli.cmd",
+    ]
+    executable = None
+    for candidate in exe_candidates:
+        if candidate and candidate.exists():
+            executable = str(candidate)
+            break
+    if executable is None:
+        executable = find_on_path("lark-cli") or find_on_path("lark-cli.cmd") or find_on_path("lark-cli.ps1")
     if not executable:
         raise FileNotFoundError("lark-cli was not found on PATH.")
     if executable.lower().endswith(".ps1"):
@@ -88,12 +97,19 @@ def run(command: list[str], *, capture_json: bool = False) -> dict[str, Any] | N
     print("+ " + " ".join(command), flush=True)
     result = subprocess.run(
         command,
-        check=True,
+        check=False,
         capture_output=capture_json,
         text=True,
         encoding="utf-8",
         errors="replace",
     )
+    if result.returncode != 0:
+        if capture_json:
+            if result.stdout:
+                print(result.stdout, file=sys.stderr)
+            if result.stderr:
+                print(result.stderr, file=sys.stderr)
+        raise subprocess.CalledProcessError(result.returncode, command, output=result.stdout, stderr=result.stderr)
     if capture_json:
         return json.loads(result.stdout)
     return None
@@ -144,29 +160,54 @@ def latest_pipeline_csv(output_dir: Path) -> Path:
     return candidates[-1]
 
 
-def fill_contact_placeholders(input_csv: Path, output_csv: Path) -> dict[str, int]:
+def load_rows(input_csv: Path) -> list[dict[str, str]]:
     with input_csv.open("r", newline="", encoding="utf-8-sig") as handle:
-        rows = list(csv.DictReader(handle))
-        fieldnames = list(rows[0].keys()) if rows else DEFAULT_FIELDS
+        return list(csv.DictReader(handle))
 
-    real_email_count = 0
-    placeholder_count = 0
-    for row in rows:
-        contact = (row.get("联系方式") or "").strip()
-        contact_type = (row.get("联系方式类型") or "").strip()
-        if contact:
-            if "邮箱" in contact_type:
-                real_email_count += 1
-            continue
-        row["联系方式"] = CONTACT_PLACEHOLDER
-        row["联系方式类型"] = "未找到"
-        placeholder_count += 1
 
-    with output_csv.open("w", newline="", encoding="utf-8-sig") as handle:
-        writer = csv.DictWriter(handle, fieldnames=fieldnames)
-        writer.writeheader()
-        writer.writerows(rows)
-    return {"records": len(rows), "real_email_count": real_email_count, "not_found_count": placeholder_count}
+def count_completed_stats(rows: list[dict[str, str]]) -> dict[str, Any]:
+    stats: dict[str, Any] = {
+        "records": len(rows),
+        "real_email_count": sum(1 for row in rows if "邮箱" in (row.get("联系方式类型") or "")),
+        "not_found_count": sum(1 for row in rows if "未找到" in (row.get("联系方式类型") or "")),
+        "education_filled": sum(
+            1 for row in rows if (row.get("学历层次") or "").strip() and row.get("学历层次") != "未找到可靠公开信息"
+        ),
+    }
+    for field in DEFAULT_FIELDS:
+        stats[field] = sum(1 for row in rows if (row.get(field) or "").strip())
+    return stats
+
+
+def build_local_artifacts(pipeline_csv: Path, source_json: Path) -> dict[str, Any]:
+    completed_csv = pipeline_csv.with_name(f"{pipeline_csv.stem}_completed.csv")
+    completed_json = pipeline_csv.with_name(f"{pipeline_csv.stem}_completed.json")
+    summary_json = pipeline_csv.with_name(f"{pipeline_csv.stem}_summary.json")
+
+    normalize_cmd = [
+        sys.executable,
+        "build_completed_csv_fallback.py",
+        "--input-csv",
+        str(pipeline_csv),
+        "--output-csv",
+        str(completed_csv),
+    ]
+    run(normalize_cmd)
+
+    rows = load_rows(completed_csv)
+    completed_json.write_text(json.dumps(rows, ensure_ascii=False, indent=2), encoding="utf-8")
+    stats = count_completed_stats(rows)
+    result: dict[str, Any] = {
+        "mode": "local-only",
+        "source_json": str(source_json),
+        "pipeline_csv": str(pipeline_csv),
+        "completed_csv": str(completed_csv),
+        "completed_json": str(completed_json),
+        "summary_json": str(summary_json),
+        **stats,
+    }
+    summary_json.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+    return result
 
 
 def create_feishu_table(base_token: str, table_name: str, execute: bool) -> str:
@@ -258,13 +299,16 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Skip public education lookup. By default the workflow fills 学历层次 and 学历依据.",
     )
-    parser.add_argument("--execute", action="store_true", help="Actually create table and records. Default is dry-run.")
+    parser.add_argument(
+        "--execute",
+        action="store_true",
+        help="Also create the Feishu table and write records. Without this flag the workflow stops at local JSON/CSV outputs.",
+    )
     return parser
 
 
 def main() -> int:
     args = build_arg_parser().parse_args()
-    base_token = resolve_base_token(args.feishu_url, args.base_token)
 
     if not args.skip_scrape:
         scraper_cmd = [
@@ -315,13 +359,15 @@ def main() -> int:
     run(pipeline_cmd)
 
     pipeline_csv = latest_pipeline_csv(args.pipeline_output_dir)
-    completed_csv = args.pipeline_output_dir / f"{pipeline_csv.stem}_completed.csv"
-    local_stats = fill_contact_placeholders(pipeline_csv, completed_csv)
+    local_stats = build_local_artifacts(pipeline_csv, scraper_json)
 
-    table_id = create_feishu_table(base_token, args.table_name, execute=args.execute)
     if not args.execute:
-        print(json.dumps({"ok": True, "mode": "dry-run", "csv": str(completed_csv), **local_stats}, ensure_ascii=False))
+        print(json.dumps(local_stats, ensure_ascii=False, indent=2))
         return 0
+
+    base_token = resolve_base_token(args.feishu_url, args.base_token)
+    table_id = create_feishu_table(base_token, args.table_name, execute=args.execute)
+    completed_csv = Path(local_stats["completed_csv"])
 
     sync_csv_to_feishu(completed_csv, base_token, table_id, DEFAULT_FIELDS, execute=False)
     sync_csv_to_feishu(completed_csv, base_token, table_id, DEFAULT_FIELDS, execute=True)
@@ -330,6 +376,7 @@ def main() -> int:
     verify_stats = verify_table(base_token, table_id, verify_path)
     result = {
         "ok": True,
+        "mode": "feishu-write",
         "base_token": base_token,
         "table_id": table_id,
         "table_name": args.table_name,

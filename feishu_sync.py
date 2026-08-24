@@ -85,7 +85,17 @@ def find_on_path(filename: str) -> str | None:
 
 
 def build_lark_cli_command(args: list[str]) -> list[str]:
-    executable = find_on_path("lark-cli") or find_on_path("lark-cli.cmd") or find_on_path("lark-cli.ps1")
+    exe_candidates = [
+        Path(os.environ.get("APPDATA", "")) / "npm" / "node_modules" / "@larksuite" / "cli" / "bin" / "lark-cli.exe",
+        Path(os.environ.get("APPDATA", "")) / "npm" / "lark-cli.cmd",
+    ]
+    executable = None
+    for candidate in exe_candidates:
+        if candidate and candidate.exists():
+            executable = str(candidate)
+            break
+    if executable is None:
+        executable = find_on_path("lark-cli") or find_on_path("lark-cli.cmd") or find_on_path("lark-cli.ps1")
     if not executable:
         raise FileNotFoundError("lark-cli was not found on PATH.")
     if executable.lower().endswith(".ps1"):

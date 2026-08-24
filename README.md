@@ -12,6 +12,18 @@
 
 ## 快速开始
 
+先做本地产出：
+
+```powershell
+python .\run_arxiv_feishu_workflow.py `
+  --submitted-date 2026-07-19 `
+  --table-name "7.19mapping" `
+  --limit 40 `
+  --feishu-url "https://eturetech.feishu.cn/wiki/..."
+```
+
+写入飞书：
+
 ```powershell
 python .\run_arxiv_feishu_workflow.py `
   --submitted-date 2026-07-19 `
@@ -21,7 +33,7 @@ python .\run_arxiv_feishu_workflow.py `
   --execute
 ```
 
-去掉 `--execute` 就是 dry run。默认会补充公开学历层次；如需加速或临时跳过，可加 `--skip-education`。
+不加 `--execute` 只会产出本地 JSON/CSV，不会碰飞书授权。默认会补充公开学历层次；如需加速或临时跳过，可加 `--skip-education`。
 
 如果只想看每日模板，见 [WORKFLOW.md](WORKFLOW.md)。
 
